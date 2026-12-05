@@ -1,130 +1,164 @@
 # QSO One — decompile findings and OpenRadio mapping
 
-Recorded 2026-12-05 from `QSO One.apk` as supplied by Dylan.
+Recorded 2026-12-05 from `QSO One.apk` as supplied by Dylan, then completed the same day by pulling the
+ABI split off the installed app.
 
 | | |
 |---|---|
-| File | `QSO One.apk`, 22,609,545 bytes |
-| SHA-256 | `5dbb95107aa53420560de833a20cf5bb9a1b19e096e928a47613ed23bcfd6734` |
 | Package | `com.qsoone.qso_one` |
 | Version | 4.3.0 (versionCode 702), minSdk 24, targetSdk 36 |
-| Runtime | **Flutter** (`io.flutter.embedding.android.FlutterActivity` → `MainActivity`), R8-obfuscated Java |
+| Base APK | 22,609,545 bytes, SHA-256 `5dbb95107aa53420560de833a20cf5bb9a1b19e096e928a47613ed23bcfd6734` |
+| ABI split | `split_config.arm64_v8a.apk`, 35,775,753 bytes (pulled from the Pixel 10 Pro) |
+| Runtime | Flutter (`io.flutter.embedding.android.FlutterActivity`), R8-obfuscated Java |
 | Shell | `com.pairip.application.Application` (PairIP anti-tamper/licence wrapper) |
-| Site | `qso1.net` (App Links for `/net/` and `/beacon/r/`), deep links `qsoone://auth`, `qsoone://connect`, `qsoone://net`, `qsoone://hf` |
+| Site | `qso1.net` (App Links `/net/`, `/beacon/r/`), deep links `qsoone://auth`, `connect`, `net`, `hf` |
 
-## Read this first: the app logic is not in this APK
+Product: a **multi-mode digital-voice client for phones** — DMR, D-STAR, YSF, NXDN, P25, M17, AllStar,
+EchoLink — plus a hosted voice-room product ("Beacon"), a shared HF listening network, directed-net
+management with live transcription, and NWR weather radio.
 
-This is an **ABI-split** bundle (`android:requiredSplitTypes="base__abi,base__density"`). The attached
-file is the *base* APK only — 27 MB, 537 entries, **no `lib/` directory**, so there is no
-`libapp.so`. That means:
+## How the code was reached
 
-- No Dart sources and no Dart AOT snapshot: all business logic, the radio protocols, every screen and
-  every network client live in the missing `split_config.arm64_v8a.apk`.
-- jadx gives 3,576 `.java` files, but they are the Flutter engine, ~10 app-specific classes, and the
-  bundled plugins' Android halves.
-- What follows is therefore a **feature-and-stack inventory**, not a protocol decode. Getting the real
-  logic needs the ABI split pulled from the installed app (see "Next extraction step" at the end).
+The attached file was the **base APK only** (`requiredSplitTypes="base__abi,base__density"`): no `lib/`
+directory, so all Dart logic lives in the ABI split. jadx on the base APK yields 3,576 `.java` files —
+the Flutter engine, ~10 app classes and plugin shells, no business logic. Everything from "Native
+libraries" onward is from the split:
 
-Everything below is evidence-backed: file names, asset inventories, Java classes, string literals.
+```bash
+adb shell pm path com.qsoone.qso_one      # base + split_config.arm64_v8a + en + xxhdpi
+adb pull .../split_config.arm64_v8a.apk
+unzip split_config.arm64_v8a.apk          # lib/arm64-v8a/*.so
+strings -n 6 libapp.so > libapp.strings   # 88,591 literals
+```
 
-## Stack (what the plugins prove)
+`libapp.so` is Dart AOT (28.7 MB, stripped): no class or method names survive, but the **string
+literals do** — every persistence/DB key, log tag, endpoint and user-facing label. That inventories
+features and confirms protocol families; it is not the framing code.
+
+## What the base APK alone gave
 
 | Evidence | Meaning |
 |---|---|
-| `com/cloudwebrtc/webrtc/**` | **WebRTC** is the audio transport (`flutter_webrtc`): opus/RTP, ICE, jitter buffer handled by libwebrtc |
-| `com/hoho/android/usbserial/driver/{CdcAcm,Ch34x,Cp21xx,Ftdi,Prolific,GsmModem}` | `usb-serial-for-android` — QSO One drives **USB serial radios**: CH340, CP210x, FTDI, PL2303, CDC-ACM, plus GSM modem |
-| `com/paramsen/noise` | Noise-suppression library (native) |
-| `com/baseflow/geolocator`, `dexterous/flutterlocalnotifications` | Location, scheduled notifications |
-| `com/qsoone/beacon_voice/BeaconVoiceNative.java` | JNI bridge for the **beacon voice codec**: `nativeCreate/Init/Process/ReadTap/SetEnabled/SetLive/SetUserGain/Stats` + an RX side (`nativeRxCreate/Process/Read/SetActive/Stats`), i.e. encode + decode + local tap + stats. The `.so` is in the missing split |
-| `AndroidManifest` queries: `com.loudtalks` (Zello), `com.zello.ptt.down`, Sonim/Kodiak/Kyocera/Honeywell/RugGear/Runbo PTT intents | Deliberate compatibility with rugged-phone PTT keys and Zello |
-| `QsoPttAccessibilityService` | Accessibility service that maps hardware **keycodes seen in other apps** to PTT |
-| `PttIntentReceiver` | ~24 SOS/emergency broadcast actions (RugGear, Sonim, Bittium, Kodiak, Kyocera, MCx, SOS1/2) |
-| `QsoConnectionService` | Foreground service with session kinds `call` and `reg`, mediaPlayback + microphone + dataSync types, `onTimeout` handling for the 6 h dataSync limit |
-| `WeatherPlaybackService` | Dedicated media-playback service for NWR weather audio (`PLAY`/`PAUSE`/`STOP` intents) |
-| `RECORD_AUDIO`, `CAPTURE_AUDIO_OUTPUT`, `MODIFY_AUDIO_SETTINGS` | full-duplex audio + capture |
-| Play Billing + `billing.properties` | subscription/IAP |
+| `com/cloudwebrtc/webrtc/**` | WebRTC audio transport (`flutter_webrtc`) |
+| `com/hoho/android/usbserial/driver/{CdcAcm,Ch34x,Cp21xx,Ftdi,Prolific,GsmModem}` | `usb-serial-for-android` |
+| `com/paramsen/noise`, `com/baseflow/geolocator`, `dexterous/flutterlocalnotifications` | noise suppression, location, scheduled notifications |
+| `com/qsoone/beacon_voice/BeaconVoiceNative.java` | JNI for the Beacon voice codec: encode, decode, local tap, gain, stats |
+| Manifest queries: `com.loudtalks` (Zello), Sonim/Kodiak/Kyocera/Honeywell/RugGear/Runbo PTT intents | rugged-phone PTT compatibility |
+| `QsoPttAccessibilityService`, `PttIntentReceiver` | keycodes surfaced by other apps → PTT; 24 SOS broadcast actions |
+| `QsoConnectionService`, `WeatherPlaybackService` | foreground sessions (`call`/`reg`), NWR playback service |
+| `assets/` | reflector directories (D-STAR 906×2 + 97 + 28, M17 132/119, YSF, NXDN 167, P25 354), 1,027 NWR stations, 111 alert types, Silero VAD, 75 BLE PTT devices, 48 badges, `cty.csv` |
 
-## Feature inventory (from assets)
+## Native libraries in the split
 
-| Asset | Count | Feature it implies |
+| Library | Size | What it proves |
 |---|---|---|
-| `assets/dstar/xlx_reflectors.json`, `xrf_reflectors.json` | 906 each | D-STAR XLX/XRF reflector directory |
-| `assets/dstar/dcs_reflectors.json`, `ref_reflectors.json` | 28 / 97 | D-STAR DCS + REF directories |
-| `assets/m17/reflectors_seed.json`, `dvref_urfd_reflectors.json` | 132 / 119 | **M17** reflectors (seeded from pistar.uk M17_Hosts.txt) |
-| `assets/ysf/*` | — | **YSF** (System Fusion) reflector directory |
-| `assets/nxdn/nxdn_reflectors_builtin.json` | 167 | **NXDN** reflectors |
-| `assets/p25/dvref_p25_reflectors.json` | 354 | **P25** reflectors (DVRef, CC-BY-4.0) |
-| `assets/weather/nwr_stations.json` | 1,027 | NWR weather-radio station list from `api.weather.gov/radio` |
-| `assets/weather/alert_types.json` | 111 | NWS alert type vocabulary (`api.weather.gov/alerts/types`) |
-| `assets/weather/zip_centroids.txt.gz`, `place_centroids.txt.gz` | — | ZIP/place → lat-lon for alert geofencing |
-| `assets/silero/silero_vad.onnx` | 644 KB | **Silero VAD** neural voice-activity detector (ONNX) |
-| `assets/dxcc/cty.csv` | — | Offline DXCC/callsign→entity table |
-| `assets/beacon/base.pack`, `base_index.json`, `world_110m.json` | — | Beacon map: pre-built index + world geometry for the beacon view |
-| `assets/ptt/pttlist.json` | 75 BLE + 1 remote | Known **BLE PTT buttons** (service/characteristic UUIDs + `buttonMode` HID codes) |
-| `assets/badges/*.svg` | 48 | Gamification badges (grids, countries, distance, M17, nets, contacts) |
-| `assets/help/hamvoip_credentials_help.md` | — | **HamVoIP** parallel registration support (see below) |
-| `assets/certs/cacert.pem` | — | Bundled CA store (custom trust for API/WS calls) |
+| `libapp.so` | 28.7 MB | Dart AOT application |
+| `libflutter.so` | 11.3 MB | Flutter engine |
+| `libjingle_peerconnection_so.so` | 12.3 MB | **WebRTC** media (opus/RTP, ICE) |
+| `libcodec2.so` | 352 KB | **Codec2** (M17 and low-bitrate voice) |
+| `libqso_codec.so` | 581 KB | their codec wrapper; frames 49 / 72 / 88 / 883 bytes (`qc_enc_frame*`) |
+| `libqso_beacon_voice.so` | 17.6 KB | Beacon-room voice path |
+| `libonnxruntime.so` + `libsherpa-onnx-*` | 25.8 + 4.8 MB | **sherpa-onnx** on-device STT/TTS, gated by `silero_vad.onnx` |
+| `libnoise.so` | 17 KB | noise suppression |
+| `libsqlite3.so` | 1.7 MB | local DB (nets, recordings, log sync queue) |
 
-Product positioning: a **multi-mode digital-voice and HF/ROIP client for phones** — D-STAR, M17, YSF,
-NXDN, P25 reflectors, AllStar/IAX, HF links, beacons over a map, weather radio, WebRTC media, USB-serial
-and BLE PTT hardware, rugged-phone key mapping, badges.
+## Endpoints
+
+`qso1.net`, `relay.qso1.net` (media relay), `ids.qso1.net` (identity), `*.supabase.co` (account,
+badges, net sync), `dvref.com`, `pistar.uk`, `xreflector.net`, `allstarlink.org`, `echolink.org`,
+`radioid.net`, `brandmeister.network` API, `logbook.qrz.com`, `xmldata.qrz.com`, `hamqth.com`,
+`callook.info`, `hamthings.it`, `rowetel.com` (Codec2 reference).
+
+## Decoded feature surface
+
+Counts are literal hits in `libapp.strings`.
+
+**Digital voice.** DMR (1,674; BrandMeister/TGIF/FreeDMR/DMR+/VK-DMR/AMCOMM, hotspot ESSID + password,
+selfcare, static TGs, and a **DMR Scanner** with per-talkgroup dwell), D-STAR (XLX/XRF/DCS/REF),
+YSF/FCS, NXDN, P25, M17, AllStar over **IAX2** (iaxrpt-style config, call tokens, `ulaw/adpcm/gsm`),
+**EchoLink** (direct + public-proxy mode, inbound calls, callsign auth), BrandMeister parrot test.
+Per-network credential slots: `qso_one_asl_credentials`, `qso_one_dmrplus_credentials`,
+`qso_one_vkdmr_credentials`, `qso_one_hamqth_credentials`, plus a **HamVoIP password**
+(`conn_iaxrpt_credentials`, "with HamVOIP password").
+
+**Beacon** (769 hits) — *not* an RF beacon: their hosted **voice rooms**, with friends, presence, rooms
+by name, proximity discovery, supporter/badges monetisation, and its own voice codec. The base-APK
+`beacon/base.pack` + `world_110m.json` are the room/map view, not a transmitter.
+
+**Nets** — `net_control_callsign`, `net_sessions`, `beacon_net_checkin/checkout`, `net_reminder`,
+`net_log_private`, `net_reminder_record_ledger_v1`: directed-net management (net control, check-in
+list, scheduled reminders on exact alarms, private log) **with live transcription** — cloud
+(`cohereTranscribe`) or on-device sherpa. The check-in list syncs; transcript and audio do not.
+
+**HF Listen** (33 log-tag hits) — a community network of shared HF receivers: pick a band, the app
+selects "the best" receiver, streams its audio, favourites per account, refuses to run while connected
+to a station.
+
+**Codec behaviour** — built-in codec by default; optional **AMBE-3000 over USB**, with an explicit
+warning that AMBE latency is too high for live voice, so the built-in path is used anyway.
+`voice_compressor` and `adaptive_stream` settings.
+
+**Other** — NWR weather radio, DXCC table, DX alerts, QRZ Logbook upload with a sync queue, Bluetooth
+PTT (`conn_external_ptt_bt_name`, `bt_ptt_diagnostic`, 75-device BLE table), rugged PTT/SOS intents,
+accessibility PTT, badges, Play Billing, translations.
+
+**No Morse/CW anywhere.** One incidental `wpM` string — no keyer, decoder or sidetone settings.
+OpenRadio's new CW page is a differentiator, not a copy.
 
 ## Two findings worth reading in full
 
 **1. HamVoIP parallel registration (`help/hamvoip_credentials_help.md`).** AllStar nodes hardened by
 HamVoIP (K4FXC) reject IAX2 callers whose password is not in HamVoIP's database, answering "No authority
 found". QSO One keeps a *second* registration loop against `register.hamvoip.org` with an optional
-HamVoIP password, and uses that same password for outbound auth because stock AllStarLink nodes accept
-it too. That is directly portable to OpenRadio's AllStar path and costs almost nothing.
+HamVoIP password and reuses it for outbound auth (stock AllStarLink nodes accept it too). Directly
+portable to OpenRadio's AllStar path, and the split confirms the app is a real IAX2 client
+(`iaxrpt`-style `type=user, context=iaxrpt, auth=md5`, call tokens, `ulaw/adpcm/gsm`).
 
-**2. PTT key surface.** The app ships a ready-made compatibility table: BLE button UUIDs/HID codes for
-75 devices, `queries` entries for Sonim/Kodiak/Kyocera/Honeywell/RugGear/Runbo/Zello PTT intents, and
-24 SOS broadcast actions. OpenRadio's hardware button mapping is keyboard-event only today.
+**2. PTT key surface.** Ready-made compatibility table: BLE button UUIDs/HID codes for 75 devices,
+`queries` entries for Sonim/Kodiak/Kyocera/Honeywell/RugGear/Runbo/Zello PTT intents, and 24 SOS
+broadcast actions. OpenRadio's hardware button mapping is keyboard-event only today.
 
 ## Mapping to OpenRadio
 
 OpenRadio today: DMR (BrandMeister/TGIF/FreeDMR) + AllStar ROIP + CJ-1 FM/DMR RF control + memories +
-hotspot bridging + scanner. Column "Fit" is my read of how it lands in this codebase.
+hotspot bridging + scanner + **CW keyer/decoder**. "Fit" is a read of this codebase, not of QSO One.
 
-| QSO One capability | OpenRadio status | Where it would live | Fit / effort |
+| QSO One capability | OpenRadio | Where it would live | Fit / effort |
 |---|---|---|---|
-| D-STAR / M17 / YSF / NXDN / P25 reflector directories (static JSON + DVRef/pistar sources) | absent | new `radio/roip/` protocol workers + `data/` directory models; reuse the memory/provider UI pattern | **M17 first**: open spec, tiny frame format, fits the project's ethos. Reflector directory is a day; a real M17 voice client is a protocol project (codec2/opus payload, 3200 bps frames). D-STAR/YSF/NXDN/P25 are much bigger lifts |
-| WebRTC media transport | absent (IAX2 + DMR UDP) | would replace/augment the ROIP media plane | architectural, not a feature — only worth it if WebRTC interop is the goal |
-| Beacon mode (periodic position/voice beacon, map index, native codec tap) | absent | `radio/beacon/` + a map view; GPS already available via `updateHotspotFromDeviceLocation` | greenfield but self-contained; the native codec `.so` would need replacing with an existing Kotlin/NDK codec |
-| NWR weather radio (station list, alert types, ZIP geofencing, playback service) | absent | `data/weather/` + Compose page + `AudioTrack` (no separate service needed) | **easiest high-value port**: pure HTTPS JSON + audio streaming, no radio hardware involved |
-| Silero VAD | amplitude gate only (`HOTSPOT_AUDIO_GATE` in `MainViewModel`) | `radio/vad/` used at the hotspot TX gate | good fit — replaces a peak threshold with real speech detection; ONNX Runtime Android dependency (~15 MB) or a small hand-rolled energy+ZCR VAD first |
-| BLE PTT buttons (75 devices) | keyboard/hardware-button mapping only | `MainActivity` key handling + new BLE HID reader | medium: needs a BLE GATT client and the button table; the table itself is copyable data |
-| Rugged-phone PTT/SOS intents (Zello, Sonim, Kodiak, Kyocera, Honeywell, RugGear, Runbo, 24 SOS actions) | absent | `PttIntentReceiver`-equivalent + manifest `<queries>` | low effort, high compatibility payoff on the exact handhelds this project targets |
-| Accessibility-service PTT capture (keycodes surfaced by other apps) | absent | new accessibility service | works, but Play policy-unfriendly; sideload-only feature |
-| AllStar + HamVoIP parallel registration | AllStar IAX only | `AllStarIaxRoipController` | **small, high value** — one extra registration loop + a password field |
-| Offline DXCC `cty.csv` (callsign → entity/continent) | online `CallsignLookupClient` only | `data/DxccTable.kt` loaded from assets | small, makes the caller card work offline |
-| Full usb-serial driver set (CH340/CP210x/FTDI/PL2303/CDC-ACM) | CP210x-only via `ComjotNativeSerial` | swap in `usb-serial-for-android` for the *control* path (leave the voice port on `/dev/ttyS0`) | medium; directly serves the "more radios" roadmap |
-| Foreground-service session model (`call`/`reg`, FGS timeout handling) | partial (hotspot jobs in the ViewModel) | `QsoConnectionService`-style service | useful hardening, not a user-facing feature |
-| Badges / gamification, Play Billing | absent | — | deliberately skip: wrong product shape for OpenRadio |
-| PairIP shell / R8 obfuscation | — | — | not applicable (OpenRadio is open source) |
+| HamVoIP parallel registration for AllStar | absent (AllStar IAX only) | `AllStarIaxRoipController` | **small, high value** — additive registration loop + a password field |
+| Offline DXCC (`cty.csv`), hamqth/QRZ/callook lookups | online `CallsignLookupClient` only | `data/DxccTable.kt` loaded from assets | small; caller card works offline |
+| NWR weather radio (stations, alerts, playback) | absent | `data/weather/` + Compose page + `AudioTrack` (no service needed) | **easiest high-value port** — HTTPS JSON + audio, no CJ-1 needed |
+| Nets: net control, check-ins, reminders, private log | absent | new `net/` module + local DB, `AlarmManager` | medium; fits the "dedicated smart radio" story |
+| Live transcription of received audio (sherpa-onnx + Silero VAD) | absent, VAD unused | `radio/speech/` fed from the same PCM tap as the CW decoder | **sleeper feature**: the tap exists; ONNX Runtime Android ~15 MB |
+| Silero VAD at the hotspot gate | amplitude gate only (`HOTSPOT_AUDIO_GATE`) | `radio/vad/` | small once ONNX is in; or a hand-rolled energy+ZCR VAD first |
+| HF Listen (shared remote receivers) | absent | new `hf/` client + directory | large — needs a server and a receiver community |
+| M17 / D-STAR / YSF / NXDN / P25 network clients | absent | `radio/roip/` protocol workers | M17 first (open spec, Codec2, 3200 bps frames); the others are protocol projects |
+| EchoLink client (direct + proxy) | absent | `radio/roip/EchoLinkController` | medium; separate protocol, needs a proxy for inbound |
+| DMR Scanner across talkgroups with dwell | partial (RF scanner only) | `DirectDmrRoipController` | small; a timer on the existing TG subscribe path |
+| BLE PTT buttons (75 devices) | keyboard/hardware mapping only | `MainActivity` + BLE HID reader | medium; the table is copyable data |
+| Rugged PTT/SOS intent table (24 SOS actions) | absent | `PttIntentReceiver`-equivalent + manifest `<queries>` | low effort, high compatibility payoff |
+| Full usb-serial driver set (CH340/CP210x/FTDI/PL2303/CDC-ACM) | CP210x-only via `ComjotNativeSerial` | `usb-serial-for-android` on the *control* path (voice stays on `/dev/ttyS0`) | medium; serves the "more radios" roadmap |
+| Built-in Codec2 voice path | AMBE 2450x1150 only (`cpp/imbe_vocoder`) | `cpp/` | only if M17 or a low-bitrate mode is added |
+| AMBE-3000 over USB | n/a | — | skip: QSO One itself calls the latency unusable for live voice |
+| Foreground-service session model (`call`/`reg`, FGS timeout) | partial (hotspot jobs in the ViewModel) | `QsoConnectionService`-style service | useful hardening, not user-facing |
+| WebRTC transport, Beacon rooms, badges, Billing | absent | — | different product shape; don't chase it |
+| Accessibility-service PTT capture | absent | new accessibility service | works, Play-policy unfriendly; sideload-only |
+| CW / Morse | **shipped in OpenRadio**, absent in QSO One | — | — |
 
 ## Suggested order, if this becomes a work plan
 
 1. **HamVoIP registration** — hours, fixes real AllStar connection failures.
 2. **Offline DXCC** — hours, no new permissions.
-3. **NWR weather radio** — a day or two, uses no CJ-1 hardware so it can be tested on any phone.
-4. **M17 reflector directory + RX monitor** — the interesting one; start with the directory and a
-   monitor-only client.
-5. **VAD at the hotspot gate** — improves existing hotspot bridging.
-6. **Rugged PTT/SOS intent table + BLE PTT** — makes the CJ-1/rugged-handheld story better than stock.
+3. **NWR weather radio** — a day or two, tests on any phone.
+4. **DMR scanner dwell** — small, improves an existing screen.
+5. **Live transcription** (sherpa-onnx + Silero VAD on the existing PCM tap) — most novel port.
+6. **Nets** (control/check-ins/reminders) — bigger, but it is what makes the app useful during a net.
+7. **M17 directory + monitor** — the interesting protocol project; start read-only.
 
-## Next extraction step (to decode the actual logic)
+## Notes for future work on this app
 
-The Dart AOT snapshot is missing from this file. To get it:
-
-```bash
-adb shell pm path com.qsoone.qso_one         # lists base.apk + split_config.<abi>.apk + split_config.<dpi>.apk
-adb pull /data/app/.../split_config.arm64_v8a.apk
-unzip -o split_config.arm64_v8a.apk 'lib/*'
-```
-
-Then either `strings lib/arm64-v8a/libapp.so` (fast, yields UI text, endpoint hostnames, channel
-names) or a Dart-aware tool (`blutter`, `darter`) against `libapp.so` for class/function structure.
-With that, the protocol implementations (M17/YSF/D-STAR framing, beacon codec, HF link protocol) become
-decodable instead of inferred. Nothing in this document depends on that step — but every "how do they
-frame it" question does.
+- `libapp.so` strings are the map; there are no symbol names. Anything about *framing* needs a
+  Dart-aware tool (blutter/darter) against `libapp.so`, which yields structure more than readable logic.
+- It is a hosted product: Beacon rooms, HF Listen and cloud transcription depend on their servers. Only
+  the on-device parts (codecs, VAD, scanner, PTT) are portable as-is.
+- PairIP (`com.pairip`) is an integrity shell; it does not affect static analysis here.
