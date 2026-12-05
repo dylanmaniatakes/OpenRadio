@@ -52,6 +52,11 @@ import com.roip.mobile.radio.comjot.ComjotAnalogProfile
 import com.roip.mobile.radio.comjot.ComjotDigitalProfile
 import com.roip.mobile.radio.comjot.ComjotRadioController
 import com.roip.mobile.radio.comjot.ComjotWriteResult
+import com.roip.mobile.radio.cw.CwDecoder
+import com.roip.mobile.radio.cw.CwDecoderStatus
+import com.roip.mobile.radio.cw.CwController
+import com.roip.mobile.radio.cw.CwTransmitResult
+import com.roip.mobile.radio.cw.CwUiState
 import com.roip.mobile.radio.roip.DirectDmrRoipController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +108,21 @@ class MainViewModel(
     private var hotspotNetworkTxActive = false
     private var versionTapCount = 0
     private var appContext: Context? = null
+
+    private val _cwState = MutableStateFlow(CwUiState())
+    val cwState: StateFlow<CwUiState> = _cwState.asStateFlow()
+
+    private val cwController = CwController(comjotController)
+    private val cwDecoded = StringBuilder()
+    private var cwTransmitJob: Job? = null
+    private var cwDecodeActive = false
+    private var cwDecodeResumePending = false
+    private var lastCwStatusAtMs = 0L
+
+    private val cwDecoder = CwDecoder(
+        onText = { text -> appendCwDecoded(text) },
+        onStatus = { status -> publishCwStatus(status) }
+    )
 
     fun loadPersistedState(context: Context) {
         val applicationContext = context.applicationContext
@@ -2099,6 +2119,9 @@ class MainViewModel(
         hotspotPttJob?.cancel()
         hotspotRfReleaseJob?.cancel()
         hotspotNetworkReleaseJob?.cancel()
+        cwTransmitJob?.cancel()
+        cwDecodeActive = false
+        runCatching { comjotController.stopHotspotReceiveAudio() }
         directRoipController.shutdown()
         allStarIaxController.shutdown()
         comjotController.shutdown()
@@ -2157,6 +2180,207 @@ class MainViewModel(
                     errorMessage = result.message
                 )
             }
+        }
+    }
+
+    // ---- CW / Morse ----------------------------------------------------------------
+    //
+    // Native MCW encoder + decoder on top of the shipping hotspot audio path. Nothing here speaks
+    // a new serial command: TX is PTT (0x26) plus synthesized PCM on the voice port, RX is the
+    // module's demodulated PCM. See Android/docs/cw-morse.md for the hardware limits.
+
+    fun updateCwMessage(text: String) {
+        _cwState.update {
+            it.copy(message = text.take(CW_MESSAGE_MAX_LENGTH), errorMessage = null)
+        }
+    }
+
+    fun updateCwWpm(wpm: Int) {
+        _cwState.update { it.copy(wpm = wpm.coerceIn(CW_MIN_WPM, CW_MAX_WPM)) }
+    }
+
+    fun updateCwTone(toneHz: Int) {
+        _cwState.update { it.copy(toneHz = toneHz.coerceIn(CW_MIN_TONE_HZ, CW_MAX_TONE_HZ)) }
+    }
+
+    fun updateCwFarnsworth(enabled: Boolean) {
+        _cwState.update { it.copy(farnsworth = enabled) }
+    }
+
+    fun clearCwDecoded() {
+        cwDecoded.setLength(0)
+        cwDecoder.reset()
+        _cwState.update {
+            it.copy(
+                decodedText = "",
+                decodeWpm = 0,
+                decodeToneHz = 0,
+                decodeLevel = 0f,
+                decodeKeyed = false,
+                spectrum = emptyList()
+            )
+        }
+    }
+
+    fun sendCwMessage(context: Context) {
+        val current = _uiState.value
+        val cw = _cwState.value
+        if (cw.sending) {
+            return
+        }
+        if (!current.radioHardwareAvailable) {
+            _cwState.update {
+                it.copy(errorMessage = "CW keying needs the CJ-1 radio hardware. On a plain phone this tab can only decode audio.")
+            }
+            return
+        }
+        if (current.comjot.profile.mode != ComjotMode.FM) {
+            _cwState.update {
+                it.copy(errorMessage = "Switch to FM mode and program the channel first. The module keys MCW on the analog channel; DMR slots use the vocoder, not PCM.")
+            }
+            return
+        }
+        if (cw.message.isBlank()) {
+            _cwState.update { it.copy(errorMessage = "Type a message to key") }
+            return
+        }
+        val baudRate = current.comjot.profile.baudRate.toIntOrNull()?.takeIf { it > 0 }
+        if (baudRate == null) {
+            _cwState.update { it.copy(errorMessage = "Set a valid serial baud rate first") }
+            return
+        }
+
+        val applicationContext = context.applicationContext
+        val settings = cw.settings()
+        val message = cw.message
+        cwDecodeResumePending = cwDecodeActive
+        if (cwDecodeActive) {
+            stopCwDecodeInternal()
+        }
+
+        _cwState.update {
+            it.copy(
+                sending = true,
+                sendProgress = 0f,
+                errorMessage = null,
+                statusMessage = "Keying ${message.trim().take(24)} (${settings.wpm} WPM)"
+            )
+        }
+
+        cwTransmitJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                cwController.transmit(
+                    context = applicationContext,
+                    baudRate = baudRate,
+                    text = message,
+                    settings = settings,
+                    onProgress = { progress -> _cwState.update { it.copy(sendProgress = progress) } }
+                )
+            }
+            _cwState.update {
+                it.copy(
+                    sending = false,
+                    statusMessage = when (result) {
+                        CwTransmitResult.Completed -> "CW message sent"
+                        CwTransmitResult.Cancelled -> "CW transmission stopped"
+                        is CwTransmitResult.Failed -> null
+                    },
+                    errorMessage = (result as? CwTransmitResult.Failed)?.message
+                )
+            }
+            if (cwDecodeResumePending) {
+                cwDecodeResumePending = false
+                startCwDecode(applicationContext)
+            }
+        }
+    }
+
+    fun stopCwTransmit(context: Context) {
+        cwController.cancel()
+        val job = cwTransmitJob
+        if (job != null && job.isActive) {
+            _cwState.update { it.copy(statusMessage = "Stopping CW transmission…") }
+            return
+        }
+        val baudRate = _uiState.value.comjot.profile.baudRate.toIntOrNull()?.takeIf { it > 0 }
+        if (baudRate != null) {
+            val applicationContext = context.applicationContext
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { comjotController.stopHotspotTransmitAudio(applicationContext, baudRate) }
+                }
+                _cwState.update { it.copy(sending = false, statusMessage = "CW transmission stopped") }
+            }
+        }
+    }
+
+    fun startCwDecode(context: Context) {
+        val current = _uiState.value
+        if (!current.radioHardwareAvailable) {
+            _cwState.update { it.copy(errorMessage = "CW decoding needs the CJ-1 RF audio path") }
+            return
+        }
+        if (current.roipOperationMode == RoipOperationMode.HOTSPOT) {
+            _cwState.update {
+                it.copy(errorMessage = "Stop hotspot mode first — hotspot and the CW decoder share the RF audio bridge")
+            }
+            return
+        }
+        if (_cwState.value.sending) {
+            _cwState.update { it.copy(errorMessage = "Wait for the CW transmission to finish") }
+            return
+        }
+
+        cwDecoder.reset()
+        val started = comjotController.startHotspotReceiveAudio(
+            onPcm = { pcm -> cwDecoder.feed(pcm) },
+            playLocalMonitor = true
+        )
+        cwDecodeActive = started
+        _cwState.update {
+            it.copy(
+                decoding = started,
+                statusMessage = if (started) "CW decoder listening on the RF audio path" else null,
+                errorMessage = if (started) null else "CJ-1 RF audio bridge is not available on this device"
+            )
+        }
+    }
+
+    fun stopCwDecode() {
+        stopCwDecodeInternal()
+        _cwState.update {
+            it.copy(decoding = false, decodeKeyed = false, statusMessage = "CW decoder stopped")
+        }
+    }
+
+    private fun stopCwDecodeInternal() {
+        cwDecodeActive = false
+        runCatching { comjotController.stopHotspotReceiveAudio() }
+        cwDecoder.reset()
+    }
+
+    private fun appendCwDecoded(text: String) {
+        cwDecoded.append(text)
+        if (cwDecoded.length > CW_DECODED_MAX_LENGTH) {
+            cwDecoded.delete(0, cwDecoded.length - CW_DECODED_MAX_LENGTH)
+        }
+    }
+
+    private fun publishCwStatus(status: CwDecoderStatus) {
+        val now = System.currentTimeMillis()
+        if (now - lastCwStatusAtMs < CW_STATUS_INTERVAL_MS) {
+            return
+        }
+        lastCwStatusAtMs = now
+        _cwState.update { state ->
+            state.copy(
+                decodeWpm = status.wpm,
+                decodeToneHz = status.toneHz,
+                decodeLevel = status.level,
+                decodeKeyed = status.keyed,
+                spectrum = status.spectrum.toList(),
+                decodedText = cwDecoded.toString()
+            )
         }
     }
 
@@ -2721,6 +2945,14 @@ class MainViewModel(
         private val LEGACY_MIC_GAIN_DEFAULTS = setOf("0", "2")
         private const val KEY_REPEATER_DECOUPLING = "comjot.repeater_decoupling"
         private const val KEY_BAUD_RATE = "comjot.baud_rate"
+
+        private const val CW_MESSAGE_MAX_LENGTH = 240
+        private const val CW_MIN_WPM = 5
+        private const val CW_MAX_WPM = 40
+        private const val CW_MIN_TONE_HZ = 400
+        private const val CW_MAX_TONE_HZ = 1_000
+        private const val CW_STATUS_INTERVAL_MS = 100L
+        private const val CW_DECODED_MAX_LENGTH = 4_000
         private const val KEY_DEVELOPER_MODE = "developer_mode"
         private const val KEY_MEMORIES = "memories"
         private const val KEY_SELECTED_MEMORY_ID = "selected_memory_id"

@@ -209,6 +209,10 @@ class ComjotRadioController(
         )
     }
 
+    fun stopHotspotReceiveAudio() {
+        audioBridge.stopReceiveAudio()
+    }
+
     fun startHotspotReceiveAudio(
         onPcm: (ShortArray) -> Unit,
         playLocalMonitor: Boolean = true

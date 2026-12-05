@@ -19,6 +19,7 @@ OpenRadio is meant to be useful to normal radio operators, not just developers.
 - Can bridge Android audio to radio networks.
 - Can use CJ1 radio hardware as an AllStar or DMR hotspot when radio hardware is present.
 - Supports FM, DMR, ROIP, scanner/SDR-style workflows, memories, PTT, DTMF, and hardware button mapping.
+- Keys and decodes CW (Morse) as MCW on the FM channel — native keyer, live text decode, no add-on hardware.
 - Keeps settings on-device so a configured phone can behave more like a dedicated smart radio.
 
 ## Device Support
@@ -169,6 +170,8 @@ You can also open the `Android` folder in Android Studio and run the `app` modul
 - ComJot CJ1 API document: [CJ1_API.pdf](CJ1_API.pdf)
 - Android architecture notes: [Android/docs/architecture.md](Android/docs/architecture.md)
 - Unified Radios mapping notes: [Android/docs/unified-radios-roip-map.md](Android/docs/unified-radios-roip-map.md)
+- CW / Morse keyer + decoder: [Android/docs/cw-morse.md](Android/docs/cw-morse.md)
+- QSO One decompile findings and feature mapping: [Android/docs/qso-one-findings.md](Android/docs/qso-one-findings.md)
 
 ## Contributing
 

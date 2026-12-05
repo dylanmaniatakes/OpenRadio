@@ -374,6 +374,11 @@ class ComjotAudioBridge(
         stopReceive()
     }
 
+    /** Stop only the receive bridge (leaves any transmit session alone). */
+    fun stopReceiveAudio() {
+        stopReceive()
+    }
+
     private fun stopReceive() {
         if (!receiveRunning.getAndSet(false)) {
             return
