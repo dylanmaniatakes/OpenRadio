@@ -114,12 +114,14 @@ import kotlin.math.sin
 @Composable
 fun RoipApp(viewModel: MainViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val cwState by viewModel.cwState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val layout = rememberAppLayoutMetrics(state)
     val topSystemPadding = if (layout.compact) 2.dp else 8.dp
     val bottomSystemPadding = if (layout.compact) 4.dp else 10.dp
     var settingsOpen by remember { mutableStateOf(false) }
     var memoriesOpen by remember { mutableStateOf(false) }
+    var cwOpen by remember { mutableStateOf(false) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -158,7 +160,7 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
             contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             RadioOsBackdrop(lowPower = layout.lowPowerUi) {
-                if (settingsOpen || memoriesOpen) {
+                if (settingsOpen || memoriesOpen || cwOpen) {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -172,23 +174,45 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
                         verticalArrangement = Arrangement.spacedBy(layout.itemSpacing)
                     ) {
                         item {
-                            if (settingsOpen) {
-                                PageHeader(
+                            when {
+                                settingsOpen -> PageHeader(
                                     layout = layout,
                                     title = "Settings",
                                     subtitle = "OpenRadio",
                                     onBack = { settingsOpen = false }
                                 )
-                            } else {
-                                PageHeader(
+
+                                memoriesOpen -> PageHeader(
                                     layout = layout,
                                     title = "Memories",
                                     subtitle = modeTitle(state.comjot.profile.mode, state.comjot.developerMode),
                                     onBack = { memoriesOpen = false }
                                 )
+
+                                else -> PageHeader(
+                                    layout = layout,
+                                    title = "CW / Morse",
+                                    subtitle = modeTitle(state.comjot.profile.mode, state.comjot.developerMode),
+                                    onBack = { cwOpen = false }
+                                )
                             }
                         }
-                        if (settingsOpen) {
+                        if (cwOpen) {
+                            item {
+                                CwPanel(
+                                    state = cwState,
+                                    onMessageChange = viewModel::updateCwMessage,
+                                    onWpmChange = viewModel::updateCwWpm,
+                                    onToneChange = viewModel::updateCwTone,
+                                    onFarnsworthChange = viewModel::updateCwFarnsworth,
+                                    onSend = { viewModel.sendCwMessage(context) },
+                                    onStopSend = { viewModel.stopCwTransmit(context) },
+                                    onStartDecode = { viewModel.startCwDecode(context) },
+                                    onStopDecode = viewModel::stopCwDecode,
+                                    onClearDecoded = viewModel::clearCwDecoded
+                                )
+                            }
+                        } else if (settingsOpen) {
                             item {
                                 SettingsPanel(
                                     state = state,
@@ -238,9 +262,19 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
                             onSaveMemory = viewModel::saveCurrentMemory,
                             onMemoryClicked = {
                                 settingsOpen = false
+                                cwOpen = false
                                 memoriesOpen = true
                             },
-                            onSettingsClicked = { settingsOpen = true }
+                            onCwClicked = {
+                                settingsOpen = false
+                                memoriesOpen = false
+                                cwOpen = true
+                            },
+                            onSettingsClicked = {
+                                memoriesOpen = false
+                                cwOpen = false
+                                settingsOpen = true
+                            }
                         )
                         RadioPanel(
                             state = state,
@@ -503,6 +537,7 @@ private fun OperatorHeader(
     onRecallMemory: (String) -> Unit,
     onSaveMemory: (String, MemoryType) -> Unit,
     onMemoryClicked: () -> Unit,
+    onCwClicked: () -> Unit,
     onSettingsClicked: () -> Unit
 ) {
     var modeMenuOpen by remember { mutableStateOf(false) }
@@ -604,6 +639,12 @@ private fun OperatorHeader(
                     )
                 }
             }
+            RadioTopButton(
+                text = "CW",
+                height = layout.buttonHeight,
+                modifier = Modifier.width(if (layout.compact) 44.dp else 52.dp),
+                onClick = onCwClicked
+            )
             RadioTopButton(
                 text = "☰",
                 height = layout.buttonHeight,
