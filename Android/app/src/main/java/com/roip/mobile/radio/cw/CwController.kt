@@ -41,7 +41,12 @@ class CwController(private val radioController: ComjotRadioController) {
         }
         cancelRequested = false
 
-        val ptt = radioController.startHotspotTransmitAudio(context, baudRate)
+        val ptt = try {
+            radioController.startHotspotTransmitAudio(context, baudRate)
+        } catch (error: Exception) {
+            // Opening the voice serial / raising PTT can fail outright (no CJ-1 audio path, port busy).
+            return CwTransmitResult.Failed(error.message ?: "PTT and voice path unavailable")
+        }
         if (ptt !is ComjotWriteResult.Sent) {
             return CwTransmitResult.Failed("PTT failed: ${ptt.message()}")
         }
@@ -76,7 +81,12 @@ class CwController(private val radioController: ComjotRadioController) {
             return CwTransmitResult.Failed(error.message ?: "CW transmit failed")
         }
 
-        val release = radioController.stopHotspotTransmitAudio(context, baudRate)
+        val release = try {
+            radioController.stopHotspotTransmitAudio(context, baudRate)
+        } catch (error: Exception) {
+            Log.w(TAG, "CW PTT release failed", error)
+            ComjotWriteResult.Failed("", error.message ?: "PTT release failed")
+        }
         if (release !is ComjotWriteResult.Sent && !cancelled) {
             return CwTransmitResult.Failed("PTT release failed: ${release.message()}")
         }

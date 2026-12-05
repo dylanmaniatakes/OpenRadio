@@ -2269,13 +2269,17 @@ class MainViewModel(
 
         cwTransmitJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                cwController.transmit(
-                    context = applicationContext,
-                    baudRate = baudRate,
-                    text = message,
-                    settings = settings,
-                    onProgress = { progress -> _cwState.update { it.copy(sendProgress = progress) } }
-                )
+                runCatching {
+                    cwController.transmit(
+                        context = applicationContext,
+                        baudRate = baudRate,
+                        text = message,
+                        settings = settings,
+                        onProgress = { progress -> _cwState.update { it.copy(sendProgress = progress) } }
+                    )
+                }.getOrElse { error ->
+                    CwTransmitResult.Failed(error.message ?: "CW transmit failed")
+                }
             }
             _cwState.update {
                 it.copy(
