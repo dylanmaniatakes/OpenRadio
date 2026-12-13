@@ -5,6 +5,10 @@ package com.roip.mobile.radio.aprs
  *
  * This is the framing APRS uses on the air: flags, bit-stuffed payload, 16-bit FCS, and 7-bit
  * shifted-ASCII addresses. Kept free of android.* so it can be proved on the JVM.
+ *
+ * [buildUiFrame] returns the bytes of the *HDLC bit stream*: a leading flag byte, the bit-stuffed
+ * body packed LSB-first, zero padding to the next byte boundary, and a closing flag byte. That is
+ * exactly the order a TNC hands to its NRZI encoder, so [AfskModulator] can take it as-is.
  */
 object Ax25 {
     const val FLAG = 0x7E
@@ -52,11 +56,10 @@ object Ax25 {
     }
 
     /**
-     * Builds a complete UI frame including the opening and closing flags.
-     *
-     * @param digipeaters optional via path, applied in order.
+     * The frame body: addresses, control, PID and info — everything the FCS covers, before
+     * bit stuffing. A receiver that has destuffed correctly gets these bytes back unchanged.
      */
-    fun buildUiFrame(
+    fun uiBody(
         destination: String,
         destinationSsid: Int = 0,
         source: String,
@@ -81,33 +84,82 @@ object Ax25 {
         body.write(control)
         body.write(pid)
         body.write(info)
+        return body.toByteArray()
+    }
 
-        val unstuffed = body.toByteArray()
-        val fcs = crc16(unstuffed)
-        val withFcs = unstuffed + byteArrayOf((fcs and 0xFF).toByte(), ((fcs ushr 8) and 0xFF).toByte())
+    /**
+     * Builds a complete UI frame including the opening and closing flags.
+     *
+     * @param digipeaters optional via path, applied in order.
+     */
+    fun buildUiFrame(
+        destination: String,
+        destinationSsid: Int = 0,
+        source: String,
+        sourceSsid: Int = 0,
+        digipeaters: List<Pair<String, Int>> = emptyList(),
+        info: ByteArray,
+        control: Int = CONTROL_UI,
+        pid: Int = PID_NO_LAYER3
+    ): ByteArray {
+        val body = uiBody(
+            destination = destination,
+            destinationSsid = destinationSsid,
+            source = source,
+            sourceSsid = sourceSsid,
+            digipeaters = digipeaters,
+            info = info,
+            control = control,
+            pid = pid
+        )
+        val fcs = crc16(body)
+        val data = body + byteArrayOf((fcs and 0xFF).toByte(), ((fcs ushr 8) and 0xFF).toByte())
+        return hdlcStream(data)
+    }
 
-        val out = java.io.ByteArrayOutputStream()
-        out.write(FLAG)
+    /**
+     * Flag + bit-stuffed [data] + zero padding to a byte boundary + flag, packed LSB-first.
+     *
+     * Padding with zeros (never with a partial flag) is what keeps the receiver's destuffed byte
+     * count equal to the real body length: after destuffing, the stream between the flags is
+     * exactly `data.size * 8` bits plus at most seven trailing zero bits, which the receiver drops
+     * as an incomplete byte.
+     */
+    private fun hdlcStream(data: ByteArray): ByteArray {
+        val bits = ArrayList<Int>(data.size * 9 + 32)
+        fun addBitsRaw(value: Int) {
+            for (bit in 0 until 8) {
+                bits.add((value ushr bit) and 1)
+            }
+        }
+        addBitsRaw(FLAG)
         var ones = 0
-        for (byte in withFcs) {
+        for (byte in data) {
             for (bit in 0 until 8) {
                 val value = (byte.toInt() ushr bit) and 1
-                out.write(if (value == 1) 0x01 else 0x00)
-                ones = if (value == 1) ones + 1 else 0
-                if (ones == 5) {
-                    out.write(0x00)
+                bits.add(value)
+                if (value == 1) {
+                    ones++
+                    if (ones == 5) {
+                        bits.add(0)
+                        ones = 0
+                    }
+                } else {
                     ones = 0
                 }
             }
         }
-        // Pack the LSB-first bit stream back into bytes.
-        val bits = out.toByteArray()
-        val packed = ByteArray((bits.size + 7) / 8)
+        while (bits.size % 8 != 0) {
+            bits.add(0)
+        }
+        addBitsRaw(FLAG)
+
+        val packed = ByteArray(bits.size / 8)
         bits.forEachIndexed { index, bit ->
-            if (bit.toInt() == 1) {
+            if (bit == 1) {
                 packed[index / 8] = (packed[index / 8].toInt() or (1 shl (index % 8))).toByte()
             }
         }
-        return byteArrayOf(FLAG.toByte()) + packed + byteArrayOf(FLAG.toByte())
+        return packed
     }
 }
