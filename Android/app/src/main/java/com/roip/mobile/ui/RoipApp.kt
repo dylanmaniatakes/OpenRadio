@@ -922,20 +922,22 @@ private fun RadioPanel(
             )
         }
 
-        HoldToTalkButton(
-            enabled = pttEnabled,
-            active = pttActive,
-            busy = state.isBusy || comjot.isBusy,
-            height = layout.pttHeight,
-            disabledText = when {
-                isRoip && isHotspotMode -> "Start hotspot first"
-                isRoip -> "Connect first"
-                else -> "Program first"
-            },
-            onStart = if (isRoip && !useStandalonePtt) onRoipPttStart else onPttStart,
-            onEnd = if (isRoip && !useStandalonePtt) onRoipPttEnd else onPttEnd,
-            onAudioPermissionDenied = onAudioPermissionDenied
-        )
+        if (state.comjot.profile.mode != ComjotMode.SCANNER) {
+            HoldToTalkButton(
+                enabled = pttEnabled,
+                active = pttActive,
+                busy = state.isBusy || comjot.isBusy,
+                height = layout.pttHeight,
+                disabledText = when {
+                    isRoip && isHotspotMode -> "Start hotspot first"
+                    isRoip -> "Connect first"
+                    else -> "Program first"
+                },
+                onStart = if (isRoip && !useStandalonePtt) onRoipPttStart else onPttStart,
+                onEnd = if (isRoip && !useStandalonePtt) onRoipPttEnd else onPttEnd,
+                onAudioPermissionDenied = onAudioPermissionDenied
+            )
+        }
 
         if (!layout.compact) {
             RadioQuickControls(
@@ -1129,6 +1131,7 @@ private fun CompactRfFace(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val scannerMode = profile.mode == ComjotMode.SCANNER
                     RadioNumericTile(
                         label = "SQL",
                         value = profile.squelch,
@@ -1137,14 +1140,16 @@ private fun CompactRfFace(
                         modifier = Modifier.weight(1f),
                         onChange = { onFieldChanged(ComjotField.SQUELCH, it.toString()) }
                     )
-                    RadioNumericTile(
-                        label = "MIC",
-                        value = profile.micGain,
-                        min = 0,
-                        max = 5,
-                        modifier = Modifier.weight(1f),
-                        onChange = { onFieldChanged(ComjotField.MIC_GAIN, it.toString()) }
-                    )
+                    if (!scannerMode) {
+                        RadioNumericTile(
+                            label = "MIC",
+                            value = profile.micGain,
+                            min = 0,
+                            max = 5,
+                            modifier = Modifier.weight(1f),
+                            onChange = { onFieldChanged(ComjotField.MIC_GAIN, it.toString()) }
+                        )
+                    }
                     RadioOptionTile(
                         label = "BW",
                         selected = profile.bandwidth,
@@ -1153,14 +1158,16 @@ private fun CompactRfFace(
                         modifier = Modifier.weight(1f),
                         onSelected = { onFieldChanged(ComjotField.BANDWIDTH, it.name) }
                     )
-                    RadioOptionTile(
-                        label = "PWR",
-                        selected = profile.rfPower,
-                        options = ComjotRfPower.entries,
-                        title = { it.title },
-                        modifier = Modifier.weight(1f),
-                        onSelected = { onFieldChanged(ComjotField.RF_POWER, it.name) }
-                    )
+                    if (!scannerMode) {
+                        RadioOptionTile(
+                            label = "PWR",
+                            selected = profile.rfPower,
+                            options = ComjotRfPower.entries,
+                            title = { it.title },
+                            modifier = Modifier.weight(1f),
+                            onSelected = { onFieldChanged(ComjotField.RF_POWER, it.name) }
+                        )
+                    }
                 }
 
                 RadioStatusLine(
@@ -1248,50 +1255,6 @@ private fun CompactRfFace(
             CompactDmrSummary(state = state, provider = provider)
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            RadioNumericTile(
-                label = "SQL",
-                value = profile.squelch,
-                min = 0,
-                max = 9,
-                modifier = Modifier.weight(1f),
-                onChange = { onFieldChanged(ComjotField.SQUELCH, it.toString()) }
-            )
-            RadioNumericTile(
-                label = "MIC",
-                value = profile.micGain,
-                min = 0,
-                max = 5,
-                modifier = Modifier.weight(1f),
-                onChange = { onFieldChanged(ComjotField.MIC_GAIN, it.toString()) }
-            )
-            RadioOptionTile(
-                label = "BW",
-                selected = profile.bandwidth,
-                options = ComjotBandwidth.entries,
-                title = { it.title },
-                modifier = Modifier.weight(1f),
-                onSelected = { onFieldChanged(ComjotField.BANDWIDTH, it.name) }
-            )
-            RadioOptionTile(
-                label = "PWR",
-                selected = profile.rfPower,
-                options = ComjotRfPower.entries,
-                title = { it.title },
-                modifier = Modifier.weight(1f),
-                onSelected = { onFieldChanged(ComjotField.RF_POWER, it.name) }
-            )
-        }
-
-        RadioStatusLine(
-            text = comjot.statusMessage.ifBlank { "Ready" },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.weight(1f))
 
         compactControls?.invoke(this)
     }

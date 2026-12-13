@@ -2107,6 +2107,8 @@ class MainViewModel(
             val txText = formatFrequency(nextTx)
 
             current.copy(
+                // Tuning by hand leaves the stored memory behind, same as typing a frequency.
+                selectedMemoryId = null,
                 comjot = current.comjot.copy(
                     profile = profile.copy(
                         rxFrequency = rxText,
@@ -2121,6 +2123,7 @@ class MainViewModel(
             )
         }
         persistNow()
+        scheduleAutoProgram(appContext, null)
     }
 
     private fun stepKnobMemory(delta: Int, source: String) {
