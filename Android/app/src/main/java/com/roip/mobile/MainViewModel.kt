@@ -51,6 +51,7 @@ import com.roip.mobile.data.qthLookupUrl
 import com.roip.mobile.radio.roip.AllStarIaxRoipController
 import com.roip.mobile.radio.comjot.ComjotAnalogProfile
 import com.roip.mobile.radio.comjot.ComjotDigitalProfile
+import com.roip.mobile.radio.comjot.ComjotPacket
 import com.roip.mobile.radio.comjot.ComjotRadioController
 import com.roip.mobile.radio.comjot.ComjotWriteResult
 import com.roip.mobile.radio.cw.CwDecoder
@@ -557,7 +558,7 @@ class MainViewModel(
         if (field == ComjotField.SQUELCH) {
             appContext?.let { context -> applyLiveAnalogProfile(context) }
         } else {
-            scheduleAutoProgram(appContext)
+            scheduleAutoProgram(appContext, field)
         }
         persistNow()
     }
@@ -856,10 +857,10 @@ class MainViewModel(
 
     /**
      * Any profile edit re-sends the channel after a short pause, so the radio follows the UI without
-     * a Program press. Debounced because a frequency field fires once per keystroke, and quiet when
-     * the value is still half-typed.
+     * a Program press. Volume and mic gain go over their own packets instead — re-programming the
+     * whole channel for a volume nudge restarts the RF path and audibly glitches.
      */
-    private fun scheduleAutoProgram(context: Context?) {
+    private fun scheduleAutoProgram(context: Context?, field: ComjotField?) {
         if (context == null) {
             return
         }
@@ -868,6 +869,34 @@ class MainViewModel(
             return
         }
         if (snapshot.comjot.profile.mode == ComjotMode.ROIP) {
+            return
+        }
+        val profile = snapshot.comjot.profile
+        if (field == ComjotField.VOLUME || field == ComjotField.MIC_GAIN) {
+            val baudRate = profile.baudRate.toIntOrNull()?.takeIf { it > 0 } ?: return
+            val packet = if (field == ComjotField.VOLUME) {
+                ComjotPacket.setVolume(profile.volume.toIntOrNull() ?: 6)
+            } else {
+                ComjotPacket.setMicGain(profile.micGain.toIntOrNull() ?: 1)
+            }
+            autoProgramJob?.cancel()
+            autoProgramJob = viewModelScope.launch {
+                delay(AUTO_PROGRAM_DEBOUNCE_MS)
+                val result = withContext(Dispatchers.IO) {
+                    comjotController.sendRawPacket(context.applicationContext, packet, baudRate)
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        comjot = state.comjot.copy(
+                            statusMessage = if (result is ComjotWriteResult.Sent) {
+                                "${field.name.lowercase().replace('_', ' ')} applied"
+                            } else {
+                                state.comjot.statusMessage
+                            }
+                        )
+                    )
+                }
+            }
             return
         }
         autoProgramJob?.cancel()

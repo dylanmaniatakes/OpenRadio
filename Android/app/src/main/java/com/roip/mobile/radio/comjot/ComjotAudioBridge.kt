@@ -49,6 +49,7 @@ class ComjotAudioBridge(
     private val rawReceiveBytes = AtomicLong(0)
     private val receivePlaybackUnderruns = AtomicLong(0)
     private val receiveRecoveries = AtomicLong(0)
+    private val droppedReceiveFrames = AtomicLong(0)
     private val receiveAudioQueue = ArrayBlockingQueue<ByteArray>(RX_QUEUE_DEPTH)
     private val receivePlaybackRunning = AtomicBoolean(false)
 
@@ -973,11 +974,23 @@ class ComjotAudioBridge(
     }
 
     private fun enqueueReceiveAudio(audio: ByteArray) {
-        if (receiveAudioQueue.offer(audio.copyOf())) {
-            return
-        }
-        receiveAudioQueue.poll()
         receiveAudioQueue.offer(audio.copyOf())
+        // Keep the speaker near live. A deep queue is not smoothness on this path: the reader fills
+        // it faster than playback drains, so any backlog that is allowed to accumulate stays there
+        // and every received signal is heard late by exactly that much.
+        var trimmed = 0
+        while (receiveAudioQueue.size > RX_MAX_LATENCY_FRAMES) {
+            if (receiveAudioQueue.poll() == null) {
+                break
+            }
+            trimmed++
+        }
+        if (trimmed > 0) {
+            val dropped = droppedReceiveFrames.addAndGet(trimmed.toLong())
+            if (dropped % RX_DROP_LOG_INTERVAL < trimmed) {
+                Log.w(TAG, "CJ-1 RX audio trimmed $trimmed frame(s) to stay live (total $dropped)")
+            }
+        }
     }
 
     private fun writeReceiveAudioFrame(track: AudioTrack, audio: ByteArray) {
@@ -1321,15 +1334,17 @@ class ComjotAudioBridge(
         private const val TX_EMPTY_SILENCE_THRESHOLD = 5
         private const val TX_WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L
         private const val TX_BUFFER_BYTES = 640
-        private const val RX_BUFFER_BYTES = 16_384
-        private const val RX_QUEUE_DEPTH = 96
-        private const val RX_PREFILL_FRAMES = 6
+        private const val RX_BUFFER_BYTES = 2_048
+        private const val RX_QUEUE_DEPTH = 16
+        private const val RX_MAX_LATENCY_FRAMES = 6
+        private const val RX_DROP_LOG_INTERVAL = 200L
+        private const val RX_PREFILL_FRAMES = 3
         private const val RX_PREFILL_TIMEOUT_MS = 160L
         private const val RX_PLAYBACK_POLL_MS = 40L
         private const val RX_SILENCE_FILL_FRAMES = 4
         private const val RX_UNDERRUN_LOG_INTERVAL = 25L
         private const val RECEIVE_READ_BYTES = 640
-        private const val VOICE_READ_IDLE_MS = 5L
+        private const val VOICE_READ_IDLE_MS = 10L
         private const val RX_MAX_REOPEN_ATTEMPTS = 5
         private const val RX_REOPEN_BACKOFF_MS = 120L
         private const val VOICE_FRAME_HEAD = 0xBB

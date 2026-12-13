@@ -270,6 +270,18 @@ class ComjotRadioController(
         )
     }
 
+    /**
+     * Sends a single control packet without touching the profile — used for live trims (volume, mic
+     * gain) where a full re-program would restart the RF path for no reason.
+     */
+    fun sendRawPacket(
+        context: Context,
+        packet: ByteArray,
+        baudRate: Int
+    ): ComjotWriteResult {
+        return writePacket(context = context, packet = packet, baudRate = baudRate)
+    }
+
     fun stopHotspotReceiveAudio() {
         audioBridge.stopReceiveAudio()
     }
