@@ -911,7 +911,9 @@ private fun RadioPanel(
         isRoip && isHotspotMode && activeSession != null && comjot.isProgrammed -> "Re-arm Hotspot"
         isRoip && isHotspotMode -> "Start Hotspot"
         isRoip && activeSession != null -> "Disconnect"
-        isRoip -> "Connect ${roipProvider?.type?.title ?: "ROIP"}"
+        // ROIP connects itself when the network is picked, so there is no Connect button to press.
+        isRoip -> ""
+        
         profile.mode == ComjotMode.DMR -> "Program DMR"
         profile.mode == ComjotMode.FM -> "Program FM"
         profile.mode == ComjotMode.SCANNER && comjot.developerMode -> "Program SDR"
@@ -947,7 +949,7 @@ private fun RadioPanel(
             modifier = Modifier.weight(1f),
             compactControls = if (layout.compact) {
                 {
-                    if (isRoip) {
+                    if (isRoip && actionLabel.isNotBlank()) {
                         PrimaryActionButton(
                             label = actionLabel,
                             enabled = actionEnabled,
@@ -967,7 +969,7 @@ private fun RadioPanel(
             }
         )
 
-        if (!layout.compact && isRoip) {
+        if (!layout.compact && isRoip && actionLabel.isNotBlank()) {
             PrimaryActionButton(
                 label = actionLabel,
                 enabled = actionEnabled,
@@ -1107,6 +1109,7 @@ private fun CompactRfFace(
     val comjot = state.comjot
     var frequencyEntryOpen by remember { mutableStateOf(false) }
     var dmrTalkgroupOpen by remember { mutableStateOf(false) }
+    var dmrColorCodeOpen by remember { mutableStateOf(false) }
     val channelName = state.memories.firstOrNull { it.id == state.selectedMemoryId }?.name
         ?: modeTitle(profile.mode, comjot.developerMode)
     val detail = if (profile.mode == ComjotMode.SCANNER) {
@@ -1215,10 +1218,7 @@ private fun CompactRfFace(
                             label = "CC",
                             value = profile.colorCode,
                             modifier = Modifier.weight(1f),
-                            onClick = {
-                                val next = ((profile.colorCode.toIntOrNull() ?: 1) + 1) % 16
-                                onFieldChanged(ComjotField.COLOR_CODE, next.toString())
-                            }
+                            onClick = { dmrColorCodeOpen = true }
                         )
                     }
                 }
@@ -1314,6 +1314,20 @@ private fun CompactRfFace(
                 onConfirm = { value ->
                     onFieldChanged(ComjotField.TALKGROUP, value)
                     dmrTalkgroupOpen = false
+                }
+            )
+        }
+        if (dmrColorCodeOpen) {
+            TargetEntryDialog(
+                title = "COLOR CODE",
+                hint = "0-15. Must match the repeater or hotspot you are talking to.",
+                initialValue = profile.colorCode,
+                numeric = true,
+                onDismiss = { dmrColorCodeOpen = false },
+                onConfirm = { value ->
+                    val code = value.toIntOrNull()?.coerceIn(0, 15) ?: 1
+                    onFieldChanged(ComjotField.COLOR_CODE, code.toString())
+                    dmrColorCodeOpen = false
                 }
             )
         }
@@ -4292,6 +4306,15 @@ private fun SettingsPanel(
     onCheckForUpdates: () -> Unit,
     onVersionTapped: () -> Unit
 ) {
+    // Open-cost instrumentation: time from first composition to first settled frame, so the number
+    // comes from the device rather than from guesswork.
+    val openStartedAt = remember { System.nanoTime() }
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        val elapsedMs = (System.nanoTime() - openStartedAt) / 1_000_000
+        android.util.Log.i("SettingsOpen", "settings frame settled in ${elapsedMs}ms")
+    }
+
     val comjot = state.comjot
     val profile = comjot.profile
     val hotspot = state.hotspot

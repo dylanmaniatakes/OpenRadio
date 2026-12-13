@@ -96,12 +96,18 @@ class ComjotRadioController(
     ): ComjotWriteResult {
         val startedAt = System.nanoTime()
         transmitAudioFormat = ComjotTransmitAudioFormat.DIGITAL_10MS
+        fun mark(label: String) {
+            Log.i(TAG, "PROFILE-TIME $label at ${(System.nanoTime() - startedAt) / 1_000_000}ms")
+        }
+        val prepWarm = prepareRfModuleForProgramming(ComjotProgramMode.DIGITAL)
+        mark("rf-prepared")
         val handshake = awaitModuleReady(
             context = context,
             baudRate = baudRate,
             mode = ComjotProgramMode.DIGITAL,
-            warm = prepareRfModuleForProgramming(ComjotProgramMode.DIGITAL)
+            warm = prepWarm
         )
+        mark("module-ready")
         val warm = handshake.warm
         val versionResult = handshake.result
         if (versionResult !is ComjotWriteResult.Sent) {
@@ -118,6 +124,7 @@ class ComjotRadioController(
             return groupResult
         }
 
+        mark("group-written")
         Thread.sleep(PROFILE_AFTER_GROUP_DELAY_MS)
         var bytesWritten = versionResult.bytesWritten + groupResult.bytesWritten
 
@@ -1181,7 +1188,7 @@ class ComjotRadioController(
         private const val INTERNAL_RESPONSE_WAIT_MS = 120L
         private const val RF_POWER_RESPONSE_WAIT_MS = 800L
         private const val MODULE_READY_WARM_BUDGET_MS = 250L
-        private const val MODULE_PROBE_INTERVAL_MS = 120L
+        private const val MODULE_PROBE_INTERVAL_MS = 60L
         private const val WARM_PROGRAM_WINDOW_NANOS = 600_000_000_000L
         private const val COMJOT_MIN_FRAME_BYTES = 9
         private const val MAX_READY_CAPTURE_BYTES = 4_096
@@ -1192,7 +1199,7 @@ class ComjotRadioController(
         private const val PROFILE_AFTER_VERSION_WARM_MS = 60L
         private const val PROFILE_AFTER_GROUP_DELAY_MS = 100L
         private const val RF_POWER_RESET_SETTLE_MS = 150L
-        private const val RF_POWER_SETTLE_MS = 5_000L
+        private const val RF_POWER_SETTLE_MS = 3_000L
         private const val MAX_PACKET_LOG_HEX = 180
         private const val AUCTUS_CONTROL_PATH = "/sys/bus/platform/drivers/dmr_gpio/auctusctl"
         private const val DMR_POWER_PATH = "/sys/bus/platform/drivers/dmr_gpio/dmr_pwr"

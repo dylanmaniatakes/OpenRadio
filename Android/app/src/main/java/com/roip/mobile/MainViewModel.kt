@@ -821,6 +821,7 @@ class MainViewModel(
             return
         }
         val current = snapshot.activeSession
+        // Tapping the network you are already on is a no-op only when it is actually up.
         if (current != null && current.providerId == providerId && reason.startsWith("Switching")) {
             return
         }
@@ -828,7 +829,12 @@ class MainViewModel(
         viewModelScope.launch {
             if (current != null) {
                 disconnect()
-                delay(400)
+                // connect() refuses while a session object is still around, so wait for teardown.
+                var waited = 0L
+                while (_uiState.value.activeSession != null && waited < 4_000L) {
+                    delay(50)
+                    waited += 50
+                }
             }
             connect(providerId)
         }
