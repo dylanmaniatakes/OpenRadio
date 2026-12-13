@@ -23,7 +23,8 @@ sealed class ComjotWriteResult(open val packetHex: String) {
         override val packetHex: String,
         val deviceName: String,
         val bytesWritten: Int,
-        val elapsedMs: Long = 0L
+        val elapsedMs: Long = 0L,
+        val responseFrames: List<ComjotFrame> = emptyList()
     ) : ComjotWriteResult(packetHex)
 
     data class PermissionRequired(
@@ -95,12 +96,14 @@ class ComjotRadioController(
     ): ComjotWriteResult {
         val startedAt = System.nanoTime()
         transmitAudioFormat = ComjotTransmitAudioFormat.DIGITAL_10MS
-        val warm = prepareRfModuleForProgramming(ComjotProgramMode.DIGITAL)
-        val versionResult = writePacket(
+        val handshake = awaitModuleReady(
             context = context,
-            packet = ComjotPacket.getVersion(),
-            baudRate = baudRate
+            baudRate = baudRate,
+            mode = ComjotProgramMode.DIGITAL,
+            warm = prepareRfModuleForProgramming(ComjotProgramMode.DIGITAL)
         )
+        val warm = handshake.warm
+        val versionResult = handshake.result
         if (versionResult !is ComjotWriteResult.Sent) {
             return versionResult
         }
@@ -160,12 +163,14 @@ class ComjotRadioController(
     ): ComjotWriteResult {
         val startedAt = System.nanoTime()
         transmitAudioFormat = ComjotTransmitAudioFormat.DIGITAL_10MS
-        val warm = prepareRfModuleForProgramming(ComjotProgramMode.ANALOG)
-        val versionResult = writePacket(
+        val handshake = awaitModuleReady(
             context = context,
-            packet = ComjotPacket.getVersion(),
-            baudRate = baudRate
+            baudRate = baudRate,
+            mode = ComjotProgramMode.ANALOG,
+            warm = prepareRfModuleForProgramming(ComjotProgramMode.ANALOG)
         )
+        val warm = handshake.warm
+        val versionResult = handshake.result
         if (versionResult !is ComjotWriteResult.Sent) {
             return versionResult
         }
@@ -547,17 +552,19 @@ class ComjotRadioController(
                     output?.write(packet)
                     output?.flush()
                 }
-                drainInternalControlInputLocked(
+                val frames = drainInternalControlInputLocked(
                     waitForBytesMs = INTERNAL_RESPONSE_WAIT_MS,
                     stopOnFirstFrame = true
                 )
-
+                return@synchronized frames
+            }.let { frames ->
+                ComjotWriteResult.Sent(
+                    packetHex = packetHex,
+                    deviceName = "CJ-1 internal UART $serialPath",
+                    bytesWritten = packet.size * 2,
+                    responseFrames = frames
+                )
             }
-            ComjotWriteResult.Sent(
-                packetHex = packetHex,
-                deviceName = "CJ-1 internal UART $serialPath",
-                bytesWritten = packet.size * 2
-            )
         } catch (error: Exception) {
             synchronized(internalSerialLock) {
                 closeInternalControlSessionLocked()
@@ -586,9 +593,13 @@ class ComjotRadioController(
      * reuses the live module state instead of power-cycling it, which is where the old fixed 5 s
      * settle went. A cold start, or a switch between FM and DMR, still does the full reset.
      */
-    private fun prepareRfModuleForProgramming(mode: ComjotProgramMode): Boolean {
+    private fun prepareRfModuleForProgramming(
+        mode: ComjotProgramMode,
+        forceReset: Boolean = false
+    ): Boolean {
         synchronized(internalSerialLock) {
-            val warm = rfModulePrepared &&
+            val warm = !forceReset &&
+                rfModulePrepared &&
                 lastProgramMode == mode &&
                 System.nanoTime() - lastProgramAtNanos < WARM_PROGRAM_WINDOW_NANOS
             val serialPath = INTERNAL_CONTROL_PATHS.firstOrNull { path ->
@@ -599,22 +610,75 @@ class ComjotRadioController(
                 drainInternalControlInputLocked(waitForBytesMs = 0L)
             }
             if (warm) {
-                writeSysfsIfPresent(AUCTUS_CONTROL_PATH, "1")
+                // Nothing to do: no power cycle, no sysfs writes. auctusctl/dmr_pwr writes block for
+                // over a second each on this hardware, so the warm path must not touch them.
                 Log.i(TAG, "CJ-1 RF module reused warm for ${mode.label} programming")
             } else {
                 prepareRfModuleIfPresent(force = true)
             }
             rfModulePrepared = true
-            if (serialPath != null) {
-                // Response-driven: returns as soon as the module reports on the control UART,
-                // never longer than the old blind settle.
-                awaitRfModuleReady(if (warm) RF_POWER_READY_WARM_MS else RF_POWER_SETTLE_MS)
-            }
             lastProgramMode = mode
             lastProgramAtNanos = System.nanoTime()
             return warm
         }
     }
+
+    private class ModuleHandshake(val result: ComjotWriteResult, val warm: Boolean)
+
+    /**
+     * The module only speaks when it is asked something, so a blind settle is pure waste. Probe with
+     * the version packet instead: return as soon as it answers, and fall back to one full RF power
+     * cycle if a warm module stays silent.
+     */
+    private fun awaitModuleReady(
+        context: Context,
+        baudRate: Int,
+        mode: ComjotProgramMode,
+        warm: Boolean
+    ): ModuleHandshake {
+        val budget = if (warm) MODULE_READY_WARM_BUDGET_MS else RF_POWER_SETTLE_MS
+        val first = probeModuleReady(context, baudRate, budget)
+        if (first !is ComjotWriteResult.Sent) {
+            return ModuleHandshake(first, warm)
+        }
+        if (first.hasVersionResponse()) {
+            return ModuleHandshake(first, warm)
+        }
+        Log.w(TAG, "CJ-1 module silent while warm; running a full RF power cycle")
+        prepareRfModuleForProgramming(mode, forceReset = true)
+        val second = probeModuleReady(context, baudRate, RF_POWER_SETTLE_MS)
+        return ModuleHandshake(second, false)
+    }
+
+    private fun probeModuleReady(context: Context, baudRate: Int, budgetMs: Long): ComjotWriteResult {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
+        var attempts = 0
+        while (true) {
+            val result = writePacket(
+                context = context,
+                packet = ComjotPacket.getVersion(),
+                baudRate = baudRate
+            )
+            if (result !is ComjotWriteResult.Sent) {
+                return result
+            }
+            attempts++
+            if (result.hasVersionResponse()) {
+                if (attempts > 1) {
+                    Log.i(TAG, "CJ-1 module answered after $attempts version probes")
+                }
+                return result
+            }
+            if (System.nanoTime() >= deadline) {
+                Log.w(TAG, "CJ-1 module did not answer $attempts version probes")
+                return result
+            }
+            Thread.sleep(MODULE_PROBE_INTERVAL_MS)
+        }
+    }
+
+    private fun ComjotWriteResult.Sent.hasVersionResponse(): Boolean =
+        responseFrames.any { it.command == ComjotPacket.CMD_GET_VERSION }
 
     /**
      * Waits for the module to answer on the control UART. Returns true when a frame arrived; false
@@ -859,7 +923,8 @@ class ComjotRadioController(
     private fun drainInternalControlInputLocked(
         waitForBytesMs: Long,
         stopOnFirstFrame: Boolean = false
-    ) {
+    ): List<ComjotFrame> {
+        val parsedFrames = mutableListOf<ComjotFrame>()
         runCatching {
             val buffer = ByteArray(INTERNAL_CONTROL_DRAIN_BYTES)
             val captured = ByteArray(INTERNAL_CONTROL_DRAIN_BYTES)
@@ -914,7 +979,8 @@ class ComjotRadioController(
             if (total > 0) {
                 val received = captured.copyOf(minOf(total, captured.size))
                 Log.i(TAG, "CJ-1 control RX $total bytes: ${received.toHexString()}")
-                ComjotPacket.parseFrames(received).forEach { frame ->
+                parsedFrames += ComjotPacket.parseFrames(received)
+                parsedFrames.forEach { frame ->
                     Log.i(
                         TAG,
                         "CJ-1 control frame cmd=0x${frame.command.toString(16)} " +
@@ -927,6 +993,7 @@ class ComjotRadioController(
             Log.d(TAG, "Unable to drain CJ-1 control UART", error)
             closeInternalControlSessionLocked()
         }
+        return parsedFrames
     }
 
     private fun hasInternalControlBytesLocked(): Boolean {
@@ -1101,7 +1168,8 @@ class ComjotRadioController(
         private const val INTERNAL_COMMAND_REPEAT_DELAY_MS = 10L
         private const val INTERNAL_RESPONSE_WAIT_MS = 120L
         private const val RF_POWER_RESPONSE_WAIT_MS = 800L
-        private const val RF_POWER_READY_WARM_MS = 400L
+        private const val MODULE_READY_WARM_BUDGET_MS = 250L
+        private const val MODULE_PROBE_INTERVAL_MS = 120L
         private const val WARM_PROGRAM_WINDOW_NANOS = 600_000_000_000L
         private const val COMJOT_MIN_FRAME_BYTES = 9
         private const val MAX_READY_CAPTURE_BYTES = 4_096

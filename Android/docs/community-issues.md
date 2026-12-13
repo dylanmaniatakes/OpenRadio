@@ -59,9 +59,16 @@ profile back to the module, plus the value shown in the channel status readout.
 
 ## Also queued (performance / QoL, not reported)
 
-- Programming a channel takes ~6 s: a forced RF power cycle with a blind 5 s settle dominates, then
-  300 ms + 100 ms fixed waits, then four packets each with a fixed 120 ms response drain. Replace
-  fixed sleeps with response-driven waits (early exit when the module answers, same ceiling) and skip
-  volume/mic-gain packets whose value has not changed. Report the measured program time in the UI so
-  the gain is visible.
-- PTT/receive transitions should not require a full profile reprogram.
+- Programming a channel took ~6 s of pure sleep on top of ~10 s of blocking sysfs writes. Replaced
+  fixed sleeps with response-driven waits (early exit when the module answers, same ceiling) and a
+  warm path that skips the RF power cycle for repeat programs in the same mode. Measured on the
+  handset: **cold 12.8 s, warm 0.37–0.43 s** (previously every program paid the cold cost).
+- The CJ-1 module never talks unprompted, so "wait for a frame" alone is useless on a cold start —
+  the fast path probes with the version packet and stops as soon as a `0x34` frame comes back
+  (observed: answered after 6 probes, ~1.5 s, where the old code slept a flat 5 s either way).
+- Writing `/sys/bus/platform/drivers/dmr_gpio/auctusctl` and `dmr_pwr` **blocks for ~1.5 s per write**
+  on this hardware. That, not UART throughput, is what remains in the cold path; the warm path must
+  not touch those nodes at all.
+- Measured on the handset: a physical key reports `KEYCODE_F9 (code 139, scan 67)` and is unmapped, so
+  at least one radio key currently does nothing. The mapper's new "Last input:" line is how the rest
+  get identified — press each key once and record the result here.
