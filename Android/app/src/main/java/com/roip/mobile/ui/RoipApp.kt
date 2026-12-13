@@ -1961,6 +1961,7 @@ private fun CompactDmrSummary(
         ?: "TG ${profile.talkgroup}"
     val source = session?.lastInboundCallsign
         ?: session?.lastInboundSourceId?.let { "ID $it" }
+        ?: state.dmrIdentity.ifBlank { null }
         ?: "No caller"
     val slot = session?.lastInboundSlot?.toString()
         ?: provider?.timeSlot
