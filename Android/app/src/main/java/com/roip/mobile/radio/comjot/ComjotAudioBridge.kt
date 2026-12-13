@@ -48,6 +48,7 @@ class ComjotAudioBridge(
     private val rawReceiveReads = AtomicLong(0)
     private val rawReceiveBytes = AtomicLong(0)
     private val receivePlaybackUnderruns = AtomicLong(0)
+    private val receiveRecoveries = AtomicLong(0)
     private val receiveAudioQueue = ArrayBlockingQueue<ByteArray>(RX_QUEUE_DEPTH)
     private val receivePlaybackRunning = AtomicBoolean(false)
 
@@ -498,39 +499,85 @@ class ComjotAudioBridge(
         }
     }
 
+    /**
+     * True while the RX reader thread is alive. The ViewModel watchdog uses this to tell a silent
+     * radio (normal) from a dead reader thread (the "app goes deaf" report).
+     */
+    fun isReceiveRunning(): Boolean = receiveRunning.get()
+
+    fun receiveRecoveryCount(): Long = receiveRecoveries.get()
+
     private fun runReceiveLoop(
-        nativeSerial: ComjotNativeSerial?,
-        fallbackInput: FileInputStream?
+        initialSerial: ComjotNativeSerial?,
+        initialInput: FileInputStream?
     ) {
+        var nativeSerial = initialSerial
+        var fallbackInput = initialInput
+        var reopenAttempts = 0
         try {
-            if (nativeSerial != null) {
-                while (receiveRunning.get()) {
-                    val data = nativeSerial.readAvailable(RECEIVE_READ_BYTES)
-                    if (data.isNotEmpty()) {
-                        noteRawReceive(data.size)
-                        processReceiveBytes(data, data.size)
+            while (receiveRunning.get()) {
+                try {
+                    if (nativeSerial != null) {
+                        while (receiveRunning.get()) {
+                            val data = nativeSerial.readAvailable(RECEIVE_READ_BYTES)
+                            if (data.isNotEmpty()) {
+                                noteRawReceive(data.size)
+                                processReceiveBytes(data, data.size)
+                                reopenAttempts = 0
+                            } else {
+                                Thread.sleep(VOICE_READ_IDLE_MS)
+                            }
+                        }
                     } else {
-                        Thread.sleep(VOICE_READ_IDLE_MS)
-                    }
-                }
-            } else {
-                (fallbackInput ?: FileInputStream(voiceSerialPath)).use { input ->
-                    receiveInput = input
-                    val buffer = ByteArray(RECEIVE_READ_BYTES)
-                    while (receiveRunning.get()) {
-                        val count = input.read(buffer)
-                        if (count > 0) {
-                            noteRawReceive(count)
-                            processReceiveBytes(buffer, count)
+                        if (fallbackInput == null) {
+                            fallbackInput = FileInputStream(voiceSerialPath)
+                            receiveInput = fallbackInput
+                        }
+                        val input = fallbackInput ?: break
+                        val buffer = ByteArray(RECEIVE_READ_BYTES)
+                        while (receiveRunning.get()) {
+                            val count = input.read(buffer)
+                            if (count > 0) {
+                                noteRawReceive(count)
+                                processReceiveBytes(buffer, count)
+                                reopenAttempts = 0
+                            }
                         }
                     }
+                } catch (error: Exception) {
+                    if (!receiveRunning.get()) {
+                        break
+                    }
+                    receiveRecoveries.incrementAndGet()
+                    Log.w(
+                        TAG,
+                        "CJ-1 RX audio loop error; reopening the voice port " +
+                            "(attempt ${reopenAttempts + 1}/$RX_MAX_REOPEN_ATTEMPTS)",
+                        error
+                    )
+                    runCatching { nativeSerial?.close() }
+                    runCatching { fallbackInput?.close() }
+                    nativeSerial = null
+                    fallbackInput = null
+                    receiveSerial = null
+                    receiveInput = null
+                    if (reopenAttempts >= RX_MAX_REOPEN_ATTEMPTS) {
+                        Log.w(TAG, "CJ-1 RX audio given up after $reopenAttempts reopen attempts")
+                        break
+                    }
+                    reopenAttempts++
+                    Thread.sleep(RX_REOPEN_BACKOFF_MS * reopenAttempts)
+                    nativeSerial = runCatching { openVoiceSerialSession("RX reopen") }.getOrNull()
+                    receiveSerial = nativeSerial
+                    if (nativeSerial == null) {
+                        fallbackInput = runCatching { FileInputStream(voiceSerialPath) }.getOrNull()
+                        receiveInput = fallbackInput
+                    }
                 }
             }
-        } catch (error: Exception) {
-            if (receiveRunning.get()) {
-                Log.w(TAG, "CJ-1 RX audio loop stopped", error)
-            }
         } finally {
+            runCatching { nativeSerial?.close() }
+            runCatching { fallbackInput?.close() }
             receiveRunning.set(false)
             receiveInput = null
         }
@@ -1283,6 +1330,8 @@ class ComjotAudioBridge(
         private const val RX_UNDERRUN_LOG_INTERVAL = 25L
         private const val RECEIVE_READ_BYTES = 640
         private const val VOICE_READ_IDLE_MS = 5L
+        private const val RX_MAX_REOPEN_ATTEMPTS = 5
+        private const val RX_REOPEN_BACKOFF_MS = 120L
         private const val VOICE_FRAME_HEAD = 0xBB
         private const val VOICE_FRAME_TAIL = 0x44
         private const val VOICE_HEADER_SIZE = 3

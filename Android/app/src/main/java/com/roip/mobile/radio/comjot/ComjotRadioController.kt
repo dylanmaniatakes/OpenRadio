@@ -22,7 +22,8 @@ sealed class ComjotWriteResult(open val packetHex: String) {
     data class Sent(
         override val packetHex: String,
         val deviceName: String,
-        val bytesWritten: Int
+        val bytesWritten: Int,
+        val elapsedMs: Long = 0L
     ) : ComjotWriteResult(packetHex)
 
     data class PermissionRequired(
@@ -41,6 +42,11 @@ sealed class ComjotWriteResult(open val packetHex: String) {
     ) : ComjotWriteResult(packetHex)
 }
 
+enum class ComjotProgramMode(val label: String) {
+    ANALOG("FM"),
+    DIGITAL("DMR")
+}
+
 class ComjotRadioController(
     private val audioBridge: ComjotAudioBridge = ComjotAudioBridge()
 ) {
@@ -48,6 +54,21 @@ class ComjotRadioController(
 
     @Volatile
     private var rfModulePrepared = false
+
+    @Volatile
+    private var lastProgramMode: ComjotProgramMode? = null
+
+    @Volatile
+    private var lastProgramAtNanos = 0L
+
+    @Volatile
+    private var lastVolumeValue: Int? = null
+
+    @Volatile
+    private var lastMicGainValue: Int? = null
+
+    @Volatile
+    private var lastPowerSaveValue: Boolean? = null
 
     @Volatile
     private var configuredControlSerialPath: String? = null
@@ -72,8 +93,9 @@ class ComjotRadioController(
         profile: ComjotDigitalProfile,
         baudRate: Int
     ): ComjotWriteResult {
+        val startedAt = System.nanoTime()
         transmitAudioFormat = ComjotTransmitAudioFormat.DIGITAL_10MS
-        prepareRfModuleForProgramming()
+        val warm = prepareRfModuleForProgramming(ComjotProgramMode.DIGITAL)
         val versionResult = writePacket(
             context = context,
             packet = ComjotPacket.getVersion(),
@@ -83,7 +105,7 @@ class ComjotRadioController(
             return versionResult
         }
 
-        Thread.sleep(PROFILE_AFTER_VERSION_DELAY_MS)
+        Thread.sleep(if (warm) PROFILE_AFTER_VERSION_WARM_MS else PROFILE_AFTER_VERSION_DELAY_MS)
         val groupResult = writePacket(
             context = context,
             packet = ComjotPacket.setDigitalGroup(profile),
@@ -94,30 +116,41 @@ class ComjotRadioController(
         }
 
         Thread.sleep(PROFILE_AFTER_GROUP_DELAY_MS)
-        val volumeResult = writePacket(
-            context = context,
-            packet = ComjotPacket.setVolume(profile.volume),
-            baudRate = baudRate
-        )
-        if (volumeResult !is ComjotWriteResult.Sent) {
-            return volumeResult
+        var bytesWritten = versionResult.bytesWritten + groupResult.bytesWritten
+
+        if (lastVolumeValue != profile.volume) {
+            when (val volumeResult = writePacket(
+                context = context,
+                packet = ComjotPacket.setVolume(profile.volume),
+                baudRate = baudRate
+            )) {
+                is ComjotWriteResult.Sent -> {
+                    bytesWritten += volumeResult.bytesWritten
+                    lastVolumeValue = profile.volume
+                }
+
+                else -> return volumeResult
+            }
         }
 
-        val micGainResult = writePacket(
-            context = context,
-            packet = ComjotPacket.setMicGain(profile.micGain),
-            baudRate = baudRate
-        )
-        if (micGainResult !is ComjotWriteResult.Sent) {
-            return micGainResult
+        if (lastMicGainValue != profile.micGain) {
+            when (val micGainResult = writePacket(
+                context = context,
+                packet = ComjotPacket.setMicGain(profile.micGain),
+                baudRate = baudRate
+            )) {
+                is ComjotWriteResult.Sent -> {
+                    bytesWritten += micGainResult.bytesWritten
+                    lastMicGainValue = profile.micGain
+                }
+
+                else -> return micGainResult
+            }
         }
 
-        return groupResult.copy(
-            bytesWritten = versionResult.bytesWritten +
-                groupResult.bytesWritten +
-                volumeResult.bytesWritten +
-                micGainResult.bytesWritten
-        ).startReceiveAudioIfAvailable()
+        return groupResult
+            .copy(bytesWritten = bytesWritten, elapsedMs = elapsedSince(startedAt, "DMR", warm))
+            .startReceiveAudioIfAvailable()
     }
 
     fun programAnalog(
@@ -125,8 +158,9 @@ class ComjotRadioController(
         profile: ComjotAnalogProfile,
         baudRate: Int
     ): ComjotWriteResult {
+        val startedAt = System.nanoTime()
         transmitAudioFormat = ComjotTransmitAudioFormat.DIGITAL_10MS
-        prepareRfModuleForProgramming()
+        val warm = prepareRfModuleForProgramming(ComjotProgramMode.ANALOG)
         val versionResult = writePacket(
             context = context,
             packet = ComjotPacket.getVersion(),
@@ -136,7 +170,7 @@ class ComjotRadioController(
             return versionResult
         }
 
-        Thread.sleep(PROFILE_AFTER_VERSION_DELAY_MS)
+        Thread.sleep(if (warm) PROFILE_AFTER_VERSION_WARM_MS else PROFILE_AFTER_VERSION_DELAY_MS)
         val groupResult = writePacket(
             context = context,
             packet = ComjotPacket.setAnalogGroup(profile),
@@ -147,40 +181,62 @@ class ComjotRadioController(
         }
 
         Thread.sleep(PROFILE_AFTER_GROUP_DELAY_MS)
-        val powerSaveResult = writePacket(
-            context = context,
-            packet = ComjotPacket.setPowerSave(enabled = false),
-            baudRate = baudRate
-        )
-        if (powerSaveResult !is ComjotWriteResult.Sent) {
-            return powerSaveResult
+        var bytesWritten = versionResult.bytesWritten + groupResult.bytesWritten
+
+        if (lastPowerSaveValue != false) {
+            when (val powerSaveResult = writePacket(
+                context = context,
+                packet = ComjotPacket.setPowerSave(enabled = false),
+                baudRate = baudRate
+            )) {
+                is ComjotWriteResult.Sent -> {
+                    bytesWritten += powerSaveResult.bytesWritten
+                    lastPowerSaveValue = false
+                }
+
+                else -> return powerSaveResult
+            }
         }
 
-        val micGainResult = writePacket(
-            context = context,
-            packet = ComjotPacket.setMicGain(profile.micGain),
-            baudRate = baudRate
-        )
-        if (micGainResult !is ComjotWriteResult.Sent) {
-            return micGainResult
+        if (lastMicGainValue != profile.micGain) {
+            when (val micGainResult = writePacket(
+                context = context,
+                packet = ComjotPacket.setMicGain(profile.micGain),
+                baudRate = baudRate
+            )) {
+                is ComjotWriteResult.Sent -> {
+                    bytesWritten += micGainResult.bytesWritten
+                    lastMicGainValue = profile.micGain
+                }
+
+                else -> return micGainResult
+            }
         }
 
-        val volumeResult = writePacket(
-            context = context,
-            packet = ComjotPacket.setVolume(profile.volume),
-            baudRate = baudRate
-        )
-        if (volumeResult !is ComjotWriteResult.Sent) {
-            return volumeResult
+        if (lastVolumeValue != profile.volume) {
+            when (val volumeResult = writePacket(
+                context = context,
+                packet = ComjotPacket.setVolume(profile.volume),
+                baudRate = baudRate
+            )) {
+                is ComjotWriteResult.Sent -> {
+                    bytesWritten += volumeResult.bytesWritten
+                    lastVolumeValue = profile.volume
+                }
+
+                else -> return volumeResult
+            }
         }
 
-        return groupResult.copy(
-            bytesWritten = versionResult.bytesWritten +
-                groupResult.bytesWritten +
-                powerSaveResult.bytesWritten +
-                micGainResult.bytesWritten +
-                volumeResult.bytesWritten
-        ).startReceiveAudioIfAvailable()
+        return groupResult
+            .copy(bytesWritten = bytesWritten, elapsedMs = elapsedSince(startedAt, "FM", warm))
+            .startReceiveAudioIfAvailable()
+    }
+
+    private fun elapsedSince(startedAt: Long, modeLabel: String, warm: Boolean): Long {
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+        Log.i(TAG, "CJ-1 $modeLabel profile programmed in ${elapsedMs}ms (warm=$warm)")
+        return elapsedMs
     }
 
     fun setTransmission(
@@ -212,6 +268,10 @@ class ComjotRadioController(
     fun stopHotspotReceiveAudio() {
         audioBridge.stopReceiveAudio()
     }
+
+    fun isHotspotReceiveRunning(): Boolean = audioBridge.isReceiveRunning()
+
+    fun hotspotReceiveRecoveryCount(): Long = audioBridge.receiveRecoveryCount()
 
     fun startHotspotReceiveAudio(
         onPcm: (ShortArray) -> Unit,
@@ -321,6 +381,10 @@ class ComjotRadioController(
         synchronized(internalSerialLock) {
             closeInternalControlSessionLocked()
             rfModulePrepared = false
+            lastProgramMode = null
+            lastVolumeValue = null
+            lastMicGainValue = null
+            lastPowerSaveValue = null
         }
         audioBridge.shutdown()
     }
@@ -483,7 +547,11 @@ class ComjotRadioController(
                     output?.write(packet)
                     output?.flush()
                 }
-                drainInternalControlInputLocked(waitForBytesMs = INTERNAL_RESPONSE_WAIT_MS)
+                drainInternalControlInputLocked(
+                    waitForBytesMs = INTERNAL_RESPONSE_WAIT_MS,
+                    stopOnFirstFrame = true
+                )
+
             }
             ComjotWriteResult.Sent(
                 packetHex = packetHex,
@@ -503,16 +571,26 @@ class ComjotRadioController(
     }
 
     private fun prepareInternalControlPathLocked(serialPath: String) {
+        ensureInternalControlSessionLocked(serialPath)
         if (!rfModulePrepared) {
             prepareRfModuleIfPresent(force = false)
             rfModulePrepared = true
+            awaitRfModuleReady(RF_POWER_SETTLE_MS)
         }
-
-        ensureInternalControlSessionLocked(serialPath)
     }
 
-    private fun prepareRfModuleForProgramming() {
+    /**
+     * Brings the RF module to a state that accepts a profile write.
+     *
+     * Returns true when the module was already warm for [mode] — a repeat program in the same mode
+     * reuses the live module state instead of power-cycling it, which is where the old fixed 5 s
+     * settle went. A cold start, or a switch between FM and DMR, still does the full reset.
+     */
+    private fun prepareRfModuleForProgramming(mode: ComjotProgramMode): Boolean {
         synchronized(internalSerialLock) {
+            val warm = rfModulePrepared &&
+                lastProgramMode == mode &&
+                System.nanoTime() - lastProgramAtNanos < WARM_PROGRAM_WINDOW_NANOS
             val serialPath = INTERNAL_CONTROL_PATHS.firstOrNull { path ->
                 File(path).let { it.exists() && it.canRead() && it.canWrite() }
             }
@@ -520,12 +598,91 @@ class ComjotRadioController(
                 ensureInternalControlSessionLocked(serialPath)
                 drainInternalControlInputLocked(waitForBytesMs = 0L)
             }
-            prepareRfModuleIfPresent(force = true)
+            if (warm) {
+                writeSysfsIfPresent(AUCTUS_CONTROL_PATH, "1")
+                Log.i(TAG, "CJ-1 RF module reused warm for ${mode.label} programming")
+            } else {
+                prepareRfModuleIfPresent(force = true)
+            }
             rfModulePrepared = true
             if (serialPath != null) {
-                drainInternalControlInputLocked(waitForBytesMs = RF_POWER_RESPONSE_WAIT_MS)
+                // Response-driven: returns as soon as the module reports on the control UART,
+                // never longer than the old blind settle.
+                awaitRfModuleReady(if (warm) RF_POWER_READY_WARM_MS else RF_POWER_SETTLE_MS)
             }
+            lastProgramMode = mode
+            lastProgramAtNanos = System.nanoTime()
+            return warm
         }
+    }
+
+    /**
+     * Waits for the module to answer on the control UART. Returns true when a frame arrived; false
+     * means the budget expired (silent module — the old code slept the whole budget anyway).
+     */
+    private fun awaitRfModuleReady(budgetMs: Long): Boolean {
+        if (nativeControlSerial == null && controlInput == null) {
+            return false
+        }
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
+        val capture = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(INTERNAL_CONTROL_DRAIN_BYTES)
+        while (true) {
+            val nativeSerial = nativeControlSerial
+            val input = controlInput
+            if (nativeSerial == null && input == null) {
+                return false
+            }
+            val chunk = nativeSerial?.readAvailable(buffer.size) ?: readAvailableFallback(input, buffer)
+            if (chunk != null && chunk.isNotEmpty()) {
+                capture.write(chunk, 0, chunk.size)
+                val frames = ComjotPacket.parseFrames(capture.toByteArray())
+                if (frames.isNotEmpty()) {
+                    logFrames(frames, capture.size())
+                    return true
+                }
+                if (capture.size() > MAX_READY_CAPTURE_BYTES) {
+                    val trimmed = capture.toByteArray()
+                    capture.reset()
+                    capture.write(trimmed, trimmed.size - MAX_READY_CAPTURE_TAIL_BYTES, MAX_READY_CAPTURE_TAIL_BYTES)
+                }
+            }
+            if (System.nanoTime() >= deadline) {
+                return false
+            }
+            Thread.sleep(INTERNAL_RESPONSE_POLL_DELAY_MS)
+        }
+    }
+
+    private fun readAvailableFallback(input: FileInputStream?, buffer: ByteArray): ByteArray? {
+        if (input == null) {
+            return null
+        }
+        val available = runCatching { input.available() }.getOrDefault(0)
+        if (available <= 0) {
+            return null
+        }
+        val count = input.read(buffer, 0, minOf(available, buffer.size))
+        return if (count > 0) buffer.copyOf(count) else null
+    }
+
+    private fun logFrames(frames: List<ComjotFrame>, byteCount: Int) {
+        Log.i(TAG, "CJ-1 control RX $byteCount bytes during module ready wait")
+        frames.forEach { frame ->
+            Log.i(
+                TAG,
+                "CJ-1 control frame cmd=0x${frame.command.toString(16)} " +
+                    "mode=0x${frame.mode.toString(16)} status=0x${frame.status.toString(16)} " +
+                    "payload=${frame.payload.toHexString()}"
+            )
+        }
+    }
+
+    private fun writeSysfsIfPresent(path: String, value: String) {
+        if (!File(path).exists()) {
+            return
+        }
+        runCatching { writeSysfs(path, value) }
     }
 
     private fun ComjotWriteResult.startReceiveAudioIfAvailable(): ComjotWriteResult {
@@ -560,13 +717,16 @@ class ComjotRadioController(
             writeSysfs(AUCTUS_CONTROL_PATH, "0")
             writeSysfs(DMR_POWER_PATH, "0")
             Thread.sleep(RF_POWER_RESET_SETTLE_MS)
+            // A cold module forgets volume/mic gain: resend them after the reset.
+            lastVolumeValue = null
+            lastMicGainValue = null
+            lastPowerSaveValue = null
         }
 
         writeSysfs(AUCTUS_CONTROL_PATH, "0")
         writeSysfs(DMR_POWER_PATH, "1")
         writeSysfs(AUCTUS_CONTROL_PATH, "1")
         Log.i(TAG, "CJ-1 RF module power sequence applied${if (force) " for profile programming" else ""}")
-        Thread.sleep(RF_POWER_SETTLE_MS)
     }
 
     private fun setHardwarePtt(active: Boolean) {
@@ -696,7 +856,10 @@ class ComjotRadioController(
         }
     }
 
-    private fun drainInternalControlInputLocked(waitForBytesMs: Long) {
+    private fun drainInternalControlInputLocked(
+        waitForBytesMs: Long,
+        stopOnFirstFrame: Boolean = false
+    ) {
         runCatching {
             val buffer = ByteArray(INTERNAL_CONTROL_DRAIN_BYTES)
             val captured = ByteArray(INTERNAL_CONTROL_DRAIN_BYTES)
@@ -739,6 +902,13 @@ class ComjotRadioController(
                     )
                 }
                 total += count
+                if (stopOnFirstFrame && total >= COMJOT_MIN_FRAME_BYTES) {
+                    // The module answered: no reason to burn the rest of the response budget.
+                    val parsed = ComjotPacket.parseFrames(captured.copyOf(total))
+                    if (parsed.isNotEmpty()) {
+                        break
+                    }
+                }
             } while (hasInternalControlBytesLocked() || (waitForBytesMs > 0L && System.nanoTime() < deadline))
 
             if (total > 0) {
@@ -931,9 +1101,15 @@ class ComjotRadioController(
         private const val INTERNAL_COMMAND_REPEAT_DELAY_MS = 10L
         private const val INTERNAL_RESPONSE_WAIT_MS = 120L
         private const val RF_POWER_RESPONSE_WAIT_MS = 800L
+        private const val RF_POWER_READY_WARM_MS = 400L
+        private const val WARM_PROGRAM_WINDOW_NANOS = 600_000_000_000L
+        private const val COMJOT_MIN_FRAME_BYTES = 9
+        private const val MAX_READY_CAPTURE_BYTES = 4_096
+        private const val MAX_READY_CAPTURE_TAIL_BYTES = 1_024
         private const val INTERNAL_RESPONSE_POLL_DELAY_MS = 10L
         private const val INTERNAL_CONTROL_DRAIN_BYTES = 1_024
         private const val PROFILE_AFTER_VERSION_DELAY_MS = 300L
+        private const val PROFILE_AFTER_VERSION_WARM_MS = 60L
         private const val PROFILE_AFTER_GROUP_DELAY_MS = 100L
         private const val RF_POWER_RESET_SETTLE_MS = 150L
         private const val RF_POWER_SETTLE_MS = 5_000L

@@ -171,7 +171,17 @@ You can also open the `Android` folder in Android Studio and run the `app` modul
 - Android architecture notes: [Android/docs/architecture.md](Android/docs/architecture.md)
 - Unified Radios mapping notes: [Android/docs/unified-radios-roip-map.md](Android/docs/unified-radios-roip-map.md)
 - CW / Morse keyer + decoder: [Android/docs/cw-morse.md](Android/docs/cw-morse.md)
-- QSO One decompile findings and feature mapping: [Android/docs/qso-one-findings.md](Android/docs/qso-one-findings.md)
+- Community issue triage and open work: [Android/docs/community-issues.md](Android/docs/community-issues.md)
+
+## Scope
+
+OpenRadio's job is to make the **ComJot CJ-1 a usable, friendly FM and DMR radio** — tuning, memories,
+profiles, tones, scanning, hardware keys and the on-radio CW keyer.
+
+ROIP (AllStar, DMR+ / Brandmeister / TGIF clients, reflectors) is better served by
+[QSO One](https://qso1.net), which already does it well. OpenRadio keeps its ROIP code for hotspot
+bridging, but new ROIP features belong in QSO One, not here.
+
 
 ## Contributing
 

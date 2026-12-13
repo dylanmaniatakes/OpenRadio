@@ -48,7 +48,8 @@ enum class ComjotField {
 enum class KnobControlMode(val title: String) {
     VOLUME("Android Vol"),
     FREQUENCY("Frequency"),
-    MEMORIES("Memories")
+    MEMORIES("Memories"),
+    SQUELCH("Squelch")
 }
 
 enum class HardwareButtonInput(val title: String) {

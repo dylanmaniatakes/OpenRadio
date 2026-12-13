@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             val action = intent.action ?: return
             val input = hardwareInputForBroadcast(action)
+            HardwareInputDiagnostics.note("broadcast $action -> ${input?.title ?: "unmapped"}")
             if (input != null) {
                 val mappedAction = viewModel.hardwareButtonActionFor(input)
                 if (mappedAction != HardwareButtonAction.DEFAULT) {
@@ -80,6 +81,13 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val mappedInput = event.hardwareButtonInput()
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            HardwareInputDiagnostics.note(
+                "key ${KeyEvent.keyCodeToString(event.keyCode)} " +
+                    "(code ${event.keyCode}, scan ${event.scanCode}) -> " +
+                    (mappedInput?.title ?: "unmapped")
+            )
+        }
         if (mappedInput != null) {
             val mappedAction = viewModel.hardwareButtonActionFor(mappedInput)
             if (mappedAction != HardwareButtonAction.DEFAULT) {
@@ -381,5 +389,26 @@ class MainActivity : ComponentActivity() {
             KeyEvent.KEYCODE_BUTTON_L1,
             KeyEvent.KEYCODE_BUTTON_R1
         )
+    }
+}
+
+/**
+ * Last hardware input the activity saw, shown in the button mapper.
+ *
+ * The CJ-1's side keys can arrive as a key event or as a vendor broadcast, and which keycode the
+ * vendor keylayout uses is device specific. Reporting the raw value is how a "wrong button" report
+ * gets turned into a mapping entry instead of a guess.
+ */
+object HardwareInputDiagnostics {
+    private val state = androidx.compose.runtime.mutableStateOf<String?>(null)
+
+    val lastEvent: String?
+        get() = state.value
+
+    fun note(description: String) {
+        state.value = description
+        if (BuildConfig.DEBUG) {
+            Log.i("OpenRadioInput", description)
+        }
     }
 }

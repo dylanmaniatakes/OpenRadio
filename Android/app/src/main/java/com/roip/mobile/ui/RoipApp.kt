@@ -74,12 +74,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.roip.mobile.BuildConfig
+import com.roip.mobile.HardwareInputDiagnostics
 import com.roip.mobile.MainViewModel
 import com.roip.mobile.data.AccentColor
 import com.roip.mobile.data.AppUiState
@@ -1055,7 +1057,8 @@ private fun RadioFaceDisplay(
             provider = provider,
             layout = layout,
             modifier = modifier,
-            compactControls = compactControls
+            compactControls = compactControls,
+            onFieldChanged = onFieldChanged
         )
         return
     }
@@ -1088,7 +1091,8 @@ private fun CompactRfFace(
     provider: ProviderProfile?,
     layout: AppLayoutMetrics,
     modifier: Modifier = Modifier,
-    compactControls: (@Composable ColumnScope.() -> Unit)? = null
+    compactControls: (@Composable ColumnScope.() -> Unit)? = null,
+    onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> }
 ) {
     val profile = state.comjot.profile
     RadioDisplayPanel(layout = layout, modifier = modifier) {
@@ -1144,6 +1148,7 @@ private fun CompactRfFace(
         }
         CompactRfStatusRail(
             state = state,
+            onFieldChanged = onFieldChanged,
             modifier = Modifier.weight(1f)
         )
         compactControls?.invoke(this)
@@ -1686,6 +1691,88 @@ private fun DmrMetric(
 }
 
 @Composable
+private fun SquelchStepper(
+    value: String,
+    onChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val current = value.toIntOrNull() ?: 5
+    Column(
+        modifier = modifier
+            .background(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+                shape = RoundedCornerShape(8.dp)
+            )
+            .padding(horizontal = 5.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Text(
+            text = "SQL",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            SquelchKey(
+                label = "–",
+                enabled = current > 0,
+                onClick = { onChange((current - 1).coerceAtLeast(0)) }
+            )
+            Text(
+                text = current.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                modifier = Modifier.widthIn(min = 12.dp),
+                textAlign = TextAlign.Center
+            )
+            SquelchKey(
+                label = "+",
+                enabled = current < 9,
+                onClick = { onChange((current + 1).coerceAtMost(9)) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SquelchKey(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .background(
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)
+                },
+                shape = RoundedCornerShape(6.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Black,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            },
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun MiniMetric(
     label: String,
     value: String,
@@ -1803,6 +1890,7 @@ private fun CompactAllStarSummary(provider: ProviderProfile?) {
 @Composable
 private fun CompactRfStatusRail(
     state: AppUiState,
+    onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val profile = state.comjot.profile
@@ -1836,10 +1924,10 @@ private fun CompactRfStatusRail(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            MiniMetric(
-                label = "SQL",
-                value = profile.squelch.ifBlank { "-" },
-                modifier = Modifier.weight(0.6f)
+            SquelchStepper(
+                value = profile.squelch,
+                onChange = { level -> onFieldChanged(ComjotField.SQUELCH, level.toString()) },
+                modifier = Modifier.weight(1.1f)
             )
             MiniMetric(
                 label = "VOL",
@@ -3865,6 +3953,13 @@ private fun HardwareButtonMapper(
                 selected = knobControlMode,
                 title = { it.title },
                 onSelected = onKnobControlChanged
+            )
+            Text(
+                text = "Last input: ${HardwareInputDiagnostics.lastEvent ?: "press a radio key"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             HardwareButtonInput.entries.forEach { input ->
                 val selectedAction = mappings[input] ?: HardwareButtonAction.DEFAULT

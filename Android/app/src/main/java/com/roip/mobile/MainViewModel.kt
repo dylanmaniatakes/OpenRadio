@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.core.content.FileProvider
@@ -60,6 +61,8 @@ import com.roip.mobile.radio.cw.CwUiState
 import com.roip.mobile.radio.roip.DirectDmrRoipController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -101,6 +104,19 @@ class MainViewModel(
     private var hotspotRfReleaseJob: Job? = null
     private var hotspotNetworkReleaseJob: Job? = null
     private var persistJob: Job? = null
+    private var liveProfileJob: Job? = null
+    private var rfBridgeWatchdogJob: Job? = null
+    private var rfAudioWorker: Job? = null
+    private var networkAudioWorker: Job? = null
+
+    private val rfAudioFrames = Channel<ShortArray>(
+        capacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    private val networkAudioFrames = Channel<ShortArray>(
+        capacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     private var desiredComjotPttActive = false
     private var desiredRelayPttActive = false
     private var desiredHotspotPttActive = false
@@ -461,6 +477,9 @@ class MainViewModel(
         if (field == ComjotField.MODE && previousMode == ComjotMode.ROIP && nextMode != ComjotMode.ROIP) {
             disconnect()
         }
+        if (field == ComjotField.SQUELCH) {
+            appContext?.let { context -> applyLiveAnalogProfile(context) }
+        }
         persistNow()
     }
 
@@ -719,7 +738,7 @@ class MainViewModel(
             }.onSuccess { result ->
                 applyComjotResult(
                     result = result,
-                    sentMessage = { sent -> "${profile.mode.titleFor(developerMode)} profile sent to ${sent.deviceName} (${sent.bytesWritten} bytes)" },
+                    sentMessage = { sent -> "${profile.mode.titleFor(developerMode)} profile sent to ${sent.deviceName} (${sent.bytesWritten} bytes, ${sent.elapsedMs} ms)" },
                     pttActiveOnSent = if (profile.mode.isTxEnabled(developerMode)) null else false,
                     programmedOnSent = true
                 )
@@ -1001,6 +1020,87 @@ class MainViewModel(
             KnobControlMode.VOLUME -> adjustKnobVolume(context, delta, source)
             KnobControlMode.FREQUENCY -> adjustKnobFrequency(delta, source)
             KnobControlMode.MEMORIES -> stepKnobMemory(delta, source)
+            KnobControlMode.SQUELCH -> adjustKnobSquelch(context, delta, source)
+        }
+    }
+
+    /**
+     * Squelch had no control outside the profile editor, which is why it gets reported as missing.
+     * The knob writes it, and an FM/scanner profile is re-sent so the setting takes effect live.
+     */
+    private fun adjustKnobSquelch(context: Context, delta: Int, source: String) {
+        val profile = _uiState.value.comjot.profile
+        val current = profile.squelch.toIntOrNull() ?: SQUELCH_DEFAULT
+        val next = (current + delta).coerceIn(SQUELCH_MIN, SQUELCH_MAX)
+
+        _uiState.update { state ->
+            state.copy(
+                comjot = state.comjot.copy(
+                    profile = state.comjot.profile.copy(squelch = next.toString()),
+                    statusMessage = "Squelch $next/$SQUELCH_MAX"
+                ),
+                errorMessage = null,
+                lastSyncLabel = "Squelch from $source"
+            )
+        }
+        persistNow()
+
+        if (next == current) {
+            return
+        }
+        applyLiveAnalogProfile(context)
+    }
+
+    /**
+     * Re-sends the current analog profile after a live change (squelch today) so the module follows
+     * the UI without the operator pressing Program.
+     */
+    fun applyLiveAnalogProfile(context: Context) {
+        val snapshot = _uiState.value
+        val profile = snapshot.comjot.profile
+        if (!snapshot.radioHardwareAvailable) {
+            return
+        }
+        if (profile.mode != ComjotMode.FM && profile.mode != ComjotMode.SCANNER) {
+            return
+        }
+        val baudRate = profile.baudRate.toIntOrNull()?.takeIf { it > 0 } ?: return
+
+        liveProfileJob?.cancel()
+        liveProfileJob = viewModelScope.launch {
+            delay(LIVE_PROFILE_DEBOUNCE_MS)
+            val current = _uiState.value
+            if (!current.radioHardwareAvailable) {
+                return@launch
+            }
+            val latest = current.comjot.profile
+            if (latest.mode != ComjotMode.FM && latest.mode != ComjotMode.SCANNER) {
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                comjotController.programAnalog(
+                    context = context.applicationContext,
+                    profile = latest.toAnalogProfile(
+                        scanner = latest.mode == ComjotMode.SCANNER && !current.comjot.developerMode,
+                        developerSdr = latest.mode == ComjotMode.SCANNER && current.comjot.developerMode
+                    ),
+                    baudRate = baudRate
+                )
+            }
+            _uiState.update { state ->
+                state.copy(
+                    comjot = state.comjot.copy(
+                        isProgrammed = result is ComjotWriteResult.Sent,
+                        isBusy = false,
+                        statusMessage = when (result) {
+                            is ComjotWriteResult.Sent ->
+                                "Squelch ${latest.squelch}/${SQUELCH_MAX} applied in ${result.elapsedMs} ms"
+
+                            else -> result.hotspotMessage()
+                        }
+                    )
+                )
+            }
         }
     }
 
@@ -1494,6 +1594,12 @@ class MainViewModel(
         val session = _uiState.value.activeSession ?: return
         pollJob?.cancel()
         pollJob = null
+        rfBridgeWatchdogJob?.cancel()
+        rfBridgeWatchdogJob = null
+        rfAudioWorker?.cancel()
+        rfAudioWorker = null
+        networkAudioWorker?.cancel()
+        networkAudioWorker = null
         hotspotPttJob?.cancel()
         hotspotPttJob = null
         desiredHotspotPttActive = false
@@ -1872,26 +1978,71 @@ class MainViewModel(
     }
 
     private fun startAllStarHotspotBridge(context: Context, baudRate: Int) {
-        allStarIaxController.setNetworkAudioSink { pcm ->
-            viewModelScope.launch {
-                forwardNetworkAudioToRf(context, baudRate, pcm)
-            }
-        }
+        // Audio arrives at 100 frames/second. Handing each frame its own coroutine churned the
+        // heap on the CJ-1's SoC, so frames go through a dropping channel drained by one worker.
+        allStarIaxController.setNetworkAudioSink { pcm -> networkAudioFrames.trySend(pcm.copyOf()) }
+        ensureNetworkAudioWorker(context, baudRate)
 
         if (!startCj1HotspotReceiveBridge()) {
             throw IllegalStateException("CJ-1 RF audio bridge is not available on this device")
         }
+        startRfBridgeWatchdog()
+    }
+
+    private fun ensureNetworkAudioWorker(context: Context, baudRate: Int) {
+        if (networkAudioWorker?.isActive == true) {
+            return
+        }
+        networkAudioWorker = viewModelScope.launch(Dispatchers.IO) {
+            for (pcm in networkAudioFrames) {
+                runCatching { forwardNetworkAudioToRf(context, baudRate, pcm) }
+                    .onFailure { error -> Log.w(TAG, "Network -> RF audio frame failed", error) }
+            }
+        }
     }
 
     private fun startCj1HotspotReceiveBridge(): Boolean {
-        return comjotController.startHotspotReceiveAudio(
-            onPcm = { pcm ->
-                viewModelScope.launch(Dispatchers.IO) {
-                    forwardRfAudioToAllStar(pcm)
-                }
-            },
+        val started = comjotController.startHotspotReceiveAudio(
+            onPcm = { pcm -> rfAudioFrames.trySend(pcm) },
             playLocalMonitor = false
         )
+        if (!started) {
+            return false
+        }
+        if (rfAudioWorker?.isActive != true) {
+            rfAudioWorker = viewModelScope.launch(Dispatchers.IO) {
+                for (pcm in rfAudioFrames) {
+                    runCatching { forwardRfAudioToAllStar(pcm) }
+                        .onFailure { error -> Log.w(TAG, "RF -> network audio frame failed", error) }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * The RX reader thread used to die silently and leave the app looking alive but deaf. The bridge
+     * now reopens itself on serial errors; this covers the case where it ran out of retries.
+     */
+    private fun startRfBridgeWatchdog() {
+        rfBridgeWatchdogJob?.cancel()
+        rfBridgeWatchdogJob = viewModelScope.launch {
+            while (isActive) {
+                delay(RF_BRIDGE_WATCHDOG_MS)
+                if (hotspotRfTxActive) {
+                    continue
+                }
+                if (comjotController.isHotspotReceiveRunning()) {
+                    continue
+                }
+                Log.w(TAG, "CJ-1 RF receive bridge is down; restarting it")
+                if (startCj1HotspotReceiveBridge()) {
+                    _uiState.update { current ->
+                        current.copy(lastSyncLabel = "CJ-1 RF receive bridge recovered")
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun forwardNetworkAudioToRf(context: Context, baudRate: Int, pcm: ShortArray) {
@@ -2920,6 +3071,12 @@ class MainViewModel(
     }
 
     private companion object {
+        private const val TAG = "OpenRadioVm"
+        private const val RF_BRIDGE_WATCHDOG_MS = 5_000L
+        private const val LIVE_PROFILE_DEBOUNCE_MS = 350L
+        private const val SQUELCH_MIN = 0
+        private const val SQUELCH_MAX = 9
+        private const val SQUELCH_DEFAULT = 5
         private const val PREFS_NAME = "openradio_state"
         private const val BRANDMEISTER_PROVIDER_ID = "brandmeister"
         private const val ALLSTAR_PROVIDER_ID = "allstar"
