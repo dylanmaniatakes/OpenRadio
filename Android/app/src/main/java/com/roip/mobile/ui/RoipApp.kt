@@ -910,7 +910,8 @@ private fun RadioPanel(
             } else {
                 null
             },
-            onFieldChanged = onFieldChanged
+            onFieldChanged = onFieldChanged,
+            onRoipProviderSelected = onRoipProviderSelected
         )
 
         if (!layout.compact && isRoip) {
@@ -984,7 +985,8 @@ private fun RadioFaceDisplay(
     layout: AppLayoutMetrics,
     modifier: Modifier = Modifier,
     compactControls: (@Composable ColumnScope.() -> Unit)? = null,
-    onFieldChanged: (ComjotField, String) -> Unit
+    onFieldChanged: (ComjotField, String) -> Unit,
+    onRoipProviderSelected: (String) -> Unit = {}
 ) {
     val profile = state.comjot.profile
     val isRoip = profile.mode == ComjotMode.ROIP
@@ -997,7 +999,8 @@ private fun RadioFaceDisplay(
             layout = layout,
             modifier = modifier,
             compactControls = compactControls,
-            onFieldChanged = onFieldChanged
+            onFieldChanged = onFieldChanged,
+            onRoipProviderSelected = onRoipProviderSelected
         )
         return
     }
@@ -1269,7 +1272,8 @@ private fun RoipFaceDisplay(
     layout: AppLayoutMetrics,
     modifier: Modifier = Modifier,
     compactControls: (@Composable ColumnScope.() -> Unit)? = null,
-    onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> }
+    onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> },
+    onRoipProviderSelected: (String) -> Unit = {}
 ) {
     val session = state.activeSession
     val providerName = session?.providerName ?: provider?.type?.title ?: "ROIP"
@@ -1386,8 +1390,10 @@ private fun CompactRoipFace(
     layout: AppLayoutMetrics,
     modifier: Modifier = Modifier,
     compactControls: (@Composable ColumnScope.() -> Unit)? = null,
-    onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> }
+    onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> },
+    onRoipProviderSelected: (String) -> Unit = {}
 ) {
+    val profile = state.comjot.profile
     RadioCard(radius = 22, padding = 16, modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1395,7 +1401,12 @@ private fun CompactRoipFace(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                listOf(ComjotMode.FM, ComjotMode.DMR, ComjotMode.ROIP).forEach { mode ->
+                buildList {
+                    add(ComjotMode.FM)
+                    add(ComjotMode.DMR)
+                    if (state.radioHardwareAvailable) add(ComjotMode.SCANNER)
+                    add(ComjotMode.ROIP)
+                }.forEach { mode ->
                     val available = state.radioHardwareAvailable || mode == ComjotMode.ROIP
                     if (!available) {
                         return@forEach
@@ -1461,10 +1472,43 @@ private fun CompactRoipFace(
             }
         }
 
+        // Network picker: inside ROIP the operator needs to move between the DMR networks and
+        // AllStar without backing out to another mode.
+        val roipProviders = state.providers.filter { it.type.providerId in ROIP_PROVIDER_IDS }
+        if (roipProviders.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                roipProviders.forEach { candidate ->
+                    RadioChip(
+                        label = candidate.type.roipChipLabel(),
+                        selected = candidate.type.providerId == provider?.type?.providerId,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onRoipProviderSelected(candidate.type.providerId) }
+                    )
+                }
+            }
+        }
+
         if (isAllStar) {
             CompactAllStarSummary(provider = provider)
         } else {
             CompactDmrSummary(state = state, provider = provider)
+        }
+
+        if (!isAllStar) {
+            Text(
+                text = if (profile.talkgroup == "9") {
+                    "TG 9 is the local hotspot group — link a real TG (4000 unlinks)"
+                } else {
+                    "Tap a network above to switch · TG 4000 unlinks"
+                },
+                style = RadioLabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
+                color = RadioLabelColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         compactControls?.invoke(this)
@@ -4920,6 +4964,16 @@ private fun scannerPowerAt(
 
 private fun formatScannerFrequency(value: Double): String {
     return String.format(java.util.Locale.US, "%.4f", value)
+}
+
+private fun com.roip.mobile.data.ProviderType.roipChipLabel(): String {
+    return when (providerId) {
+        "brandmeister" -> "BM"
+        "tgif" -> "TGIF"
+        "freedmr" -> "FREEDMR"
+        "allstar" -> "ALLSTAR"
+        else -> title.uppercase().take(8)
+    }
 }
 
 private fun modeTitle(mode: ComjotMode, developerMode: Boolean): String {
