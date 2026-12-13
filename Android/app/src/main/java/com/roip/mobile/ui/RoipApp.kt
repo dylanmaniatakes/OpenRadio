@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -69,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -4362,9 +4364,10 @@ private fun SettingsPanel(
     // comes from the device rather than from guesswork.
     val openStartedAt = remember { System.nanoTime() }
     LaunchedEffect(Unit) {
+        val composedMs = (System.nanoTime() - openStartedAt) / 1_000_000
         androidx.compose.runtime.withFrameNanos { }
-        val elapsedMs = (System.nanoTime() - openStartedAt) / 1_000_000
-        android.util.Log.i("SettingsOpen", "settings frame settled in ${elapsedMs}ms")
+        val settledMs = (System.nanoTime() - openStartedAt) / 1_000_000
+        android.util.Log.i("SettingsOpen", "composed in ${composedMs}ms, frame settled in ${settledMs}ms")
     }
 
     val comjot = state.comjot
@@ -4819,11 +4822,21 @@ private fun AccentColorPicker(
             ) {
                 accentRow.forEach { accent ->
                     val selectedColor = Color(accent.lightPrimary)
-                    OutlinedButton(
-                        onClick = { onSelected(accent) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(
+                                width = if (selected == accent) 2.dp else 1.dp,
+                                color = if (selected == accent) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                                },
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onSelected(accent) }
+                            .padding(horizontal = 6.dp, vertical = 8.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -5183,17 +5196,53 @@ private fun LabeledInput(
     keyboardType: KeyboardType = KeyboardType.Text,
     password: Boolean = false
 ) {
-    OutlinedTextField(
+    // Plain BasicTextField in a bordered box: OutlinedTextField's decoration box and label
+    // animation are measurable composition cost on this SoC, and Settings has a dozen of them.
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        value = value,
-        onValueChange = onValueChange,
-        label = {
-            Text(label)
-        },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None
-    )
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(8.dp)
+                )
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp)
+                )
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = if (password) {
+                    PasswordVisualTransformation()
+                } else {
+                    androidx.compose.ui.text.input.VisualTransformation.None
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }
 
 @Composable

@@ -32,6 +32,10 @@ android {
 
     buildTypes {
         release {
+            // No release keystore exists for this project yet; signing with the debug key keeps a
+            // release (R8-optimised) build installable over the current beta instead of failing to
+            // upgrade. Swap in the real keystore when it exists.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
