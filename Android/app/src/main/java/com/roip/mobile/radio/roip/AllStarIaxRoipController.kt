@@ -1561,7 +1561,7 @@ private data class AllStarIaxConfig(
             val host = if (directNodeLookup) {
                 remoteNode.ifBlank {
                     throw IllegalArgumentException(
-                        "AllStar: enter the node you want to call in Target (e.g. 56594), " +
+                        "AllStar: enter the node you want to call in Target (e.g. 12345), " +
                             "or set a server host instead of Auto"
                     )
                 }.let { "$it.$ALLSTAR_NODE_DNS_DOMAIN" }

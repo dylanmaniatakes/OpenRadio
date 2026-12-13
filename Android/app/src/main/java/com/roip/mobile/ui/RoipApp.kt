@@ -1629,7 +1629,7 @@ private fun CompactRoipFace(
         TargetEntryDialog(
             title = if (isAllStar) "REMOTE NODE" else "TALKGROUP",
             hint = if (isAllStar) {
-                "The node you want to call, e.g. 56594"
+                "The node you want to call, e.g. 12345"
             } else {
                 "TG to activate. 9 is local only, 4000 unlinks"
             },

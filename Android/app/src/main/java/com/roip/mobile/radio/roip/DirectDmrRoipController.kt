@@ -1100,7 +1100,7 @@ private data class DirectDmrConfig(
                         "ESSID, e.g. ${repeaterId}01. A 7-digit ID is a Radio ID and the master " +
                         "rejects it as an invalid repeater ID."
                 } else {
-                    "DMR hotspot ID must be 9 digits: 7-digit Radio ID plus a 2-digit ESSID (e.g. 310397201)."
+                    "DMR hotspot ID must be 9 digits: 7-digit Radio ID plus a 2-digit ESSID (e.g. 123456701)."
                 }
             }
             require(provider.serverHost.isNotBlank()) {
