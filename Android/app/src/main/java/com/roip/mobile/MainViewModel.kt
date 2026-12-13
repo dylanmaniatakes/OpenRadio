@@ -759,6 +759,13 @@ class MainViewModel(
         return _uiState.value.knobControlMode != KnobControlMode.VOLUME
     }
 
+    /**
+     * Hardware volume keys: always Android stream volume, never a knob action.
+     */
+    fun handleVolumeKey(context: Context, direction: Int, source: String) {
+        adjustKnobVolume(context, direction, source)
+    }
+
     fun programComjot(context: Context) {
         val comjot = _uiState.value.comjot
         val profile = comjot.profile

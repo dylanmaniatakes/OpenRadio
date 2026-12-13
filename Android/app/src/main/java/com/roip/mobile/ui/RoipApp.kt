@@ -2,6 +2,7 @@ package com.roip.mobile.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -124,6 +125,16 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
     var settingsOpen by remember { mutableStateOf(false) }
     var memoriesOpen by remember { mutableStateOf(false) }
     var cwOpen by remember { mutableStateOf(false) }
+
+    // Back closes the open page instead of leaving the app: on a radio the hardware back key is the
+    // only way out of Settings/Memories/CW, and dropping to the launcher mid-QSO is wrong.
+    BackHandler(enabled = settingsOpen || memoriesOpen || cwOpen) {
+        when {
+            cwOpen -> cwOpen = false
+            settingsOpen -> settingsOpen = false
+            memoriesOpen -> memoriesOpen = false
+        }
+    }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->

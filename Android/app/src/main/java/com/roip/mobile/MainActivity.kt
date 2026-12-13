@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
     private val mappedButtonDown = mutableSetOf<HardwareButtonInput>()
     private var lastKnobEventAt = 0L
     private var lastKnobSignature = ""
+    private var lastKnobBroadcastAt = 0L
 
     private val hardwareControlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -118,14 +119,13 @@ class MainActivity : ComponentActivity() {
         }
 
         if (event.isKnobVolumeKey()) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            // Decoupled from the rotary knob: the volume keys always mean Android volume. A knob that
+            // also emits key events right after its own broadcast is swallowed by the dedupe window.
+            val withinKnobBurst =
+                SystemClock.elapsedRealtime() - lastKnobBroadcastAt < KNOB_VOLUME_DEDUPE_MS
+            if (!withinKnobBurst && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val direction = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
-                viewModel.handleKnobRotation(
-                    context = this,
-                    direction = direction,
-                    steps = 1,
-                    source = KeyEvent.keyCodeToString(event.keyCode)
-                )
+                viewModel.handleVolumeKey(context = this, direction = direction, source = KeyEvent.keyCodeToString(event.keyCode))
             }
             return true
         }
@@ -245,6 +245,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleKnobRotation(intent: Intent, source: String) {
+        lastKnobBroadcastAt = SystemClock.elapsedRealtime()
         val directionFromExtra = readFirstKnobExtra(intent, KNOB_DIRECTION_KEYS)
         val direction = directionFromExtra ?: 1
         val steps = readFirstKnobExtra(intent, KNOB_STEP_KEYS)?.takeIf { it != 0 } ?: 1
@@ -367,6 +368,7 @@ class MainActivity : ComponentActivity() {
         private const val KEYCODE_PTT_COMPAT = 130
         private const val KNOB_TAG = "OpenRadioKnob"
         private const val KNOB_DUPLICATE_WINDOW_MS = 10L
+        private const val KNOB_VOLUME_DEDUPE_MS = 300L
 
         private val KNOB_DIRECTION_KEYS = listOf("direction", "rotation", "delta", "value", "step", "change", "timer")
         private val KNOB_STEP_KEYS = listOf("steps", "count", "amount")
