@@ -70,7 +70,10 @@ object Ax25 {
         pid: Int = PID_NO_LAYER3
     ): ByteArray {
         val body = java.io.ByteArrayOutputStream()
-        body.write(encodeAddress(destination, destinationSsid, last = digipeaters.isEmpty()))
+        // Only the LAST address in the field carries the extension bit. Marking the destination as
+        // last (which this used to do for the no-digipeater case) makes a receiver stop after one
+        // address, so every direct frame failed to parse.
+        body.write(encodeAddress(destination, destinationSsid, last = false))
         body.write(
             encodeAddress(
                 source,

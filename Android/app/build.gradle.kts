@@ -11,8 +11,8 @@ android {
         applicationId = "com.roip.mobile"
         minSdk = 28
         targetSdk = 35
-        versionCode = 17
-        versionName = "Beta 1.7"
+        versionCode = 18
+        versionName = "Beta 1.8"
         ndkVersion = "27.0.12077973"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

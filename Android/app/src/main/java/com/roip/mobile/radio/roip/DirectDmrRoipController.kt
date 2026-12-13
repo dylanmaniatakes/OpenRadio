@@ -1220,7 +1220,7 @@ private fun buildClosePacket(repeaterId: String): ByteArray {
  * BrandMeister answers a bad login with MSTNAK plus a reason byte. Turn it into the fix, because
  * "MSTNAK hex=4d 53 ..." tells an operator nothing.
  */
-private fun decodeNakReason(packet: ByteArray): String {
+internal fun decodeNakReason(packet: ByteArray): String {
     val reason = packet.getOrNull(NAK_REASON_OFFSET)?.toInt()?.and(0xFF)
     return when (reason) {
         0x01 -> "invalid login (check the hotspot ID)"

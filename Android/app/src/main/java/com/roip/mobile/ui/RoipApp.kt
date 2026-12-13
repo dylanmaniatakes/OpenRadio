@@ -4292,6 +4292,58 @@ private fun HoldToTalkButton(
     }
 }
 
+/**
+ * Collapsible settings group. Only the expanded group composes, which is what makes opening
+ * Settings cheap: before this every provider block and the whole hotspot form were built on open.
+ */
+@Composable
+private fun SettingsSection(
+    title: String,
+    subtitle: String? = null,
+    initiallyExpanded: Boolean = false,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                subtitle?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Text(
+                text = if (expanded) "\u2212" else "+",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        if (expanded) {
+            content()
+        }
+    }
+}
+
 @Composable
 private fun SettingsPanel(
     state: AppUiState,
@@ -4390,16 +4442,27 @@ private fun SettingsPanel(
             HorizontalDivider()
             Text(text = "ROIP Providers", style = MaterialTheme.typography.titleMedium)
             state.providers.forEach { profileState ->
-                ProviderSettings(
-                    profile = profileState,
-                    onFieldChanged = { field, value ->
-                        onProviderFieldChanged(profileState.type.providerId, field, value)
-                    },
-                    onScanQr = { onScanBrandmeisterQr(profileState.type.providerId) }
-                )
+                SettingsSection(
+                    title = profileState.type.title,
+                    subtitle = "ROIP provider",
+                    initiallyExpanded = profileState.type.providerId == state.selectedRoipProviderId
+                ) {
+                    ProviderSettings(
+                        profile = profileState,
+                        onFieldChanged = { field, value ->
+                            onProviderFieldChanged(profileState.type.providerId, field, value)
+                        },
+                        onScanQr = { onScanBrandmeisterQr(profileState.type.providerId) }
+                    )
+                }
             }
 
             HorizontalDivider()
+            SettingsSection(
+                title = "Hotspot Profile",
+                subtitle = "MMDVM identity sent to the master",
+                initiallyExpanded = false
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -4473,6 +4536,7 @@ private fun SettingsPanel(
                 value = hotspot.packageId,
                 onValueChange = { onHotspotFieldChanged(HotspotField.PACKAGE_ID, it) }
             )
+            }
 
             HorizontalDivider()
             Row(
