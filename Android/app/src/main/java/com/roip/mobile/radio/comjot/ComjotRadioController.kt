@@ -72,6 +72,9 @@ class ComjotRadioController(
     private var lastPowerSaveValue: Boolean? = null
 
     @Volatile
+    private var suppressModulePrep = false
+
+    @Volatile
     private var configuredControlSerialPath: String? = null
 
     @Volatile
@@ -99,14 +102,30 @@ class ComjotRadioController(
         fun mark(label: String) {
             Log.i(TAG, "PROFILE-TIME $label at ${(System.nanoTime() - startedAt) / 1_000_000}ms")
         }
-        val prepWarm = prepareRfModuleForProgramming(ComjotProgramMode.DIGITAL)
-        mark("rf-prepared")
-        val handshake = awaitModuleReady(
-            context = context,
-            baudRate = baudRate,
-            mode = ComjotProgramMode.DIGITAL,
-            warm = prepWarm
-        )
+        // Probe first: the module usually answers immediately, and the RF power sequence costs ~10s
+        // on this hardware. Only pay that when the module is genuinely silent.
+        suppressModulePrep = true
+        val quickProbe = probeModuleReady(context, baudRate, QUICK_PROBE_BUDGET_MS)
+        suppressModulePrep = false
+        mark("quick-probe")
+        val handshake = if (quickProbe is ComjotWriteResult.Sent && quickProbe.hasVersionResponse()) {
+            synchronized(internalSerialLock) {
+                rfModulePrepared = true
+                lastProgramMode = ComjotProgramMode.DIGITAL
+                lastProgramAtNanos = System.nanoTime()
+            }
+            Log.i(TAG, "CJ-1 module answered the quick probe; skipping the RF power sequence")
+            ModuleHandshake(quickProbe, true)
+        } else {
+            val prepWarm = prepareRfModuleForProgramming(ComjotProgramMode.DIGITAL)
+            mark("rf-prepared")
+            awaitModuleReady(
+                context = context,
+                baudRate = baudRate,
+                mode = ComjotProgramMode.DIGITAL,
+                warm = prepWarm
+            )
+        }
         mark("module-ready")
         val warm = handshake.warm
         val versionResult = handshake.result
@@ -170,12 +189,33 @@ class ComjotRadioController(
     ): ComjotWriteResult {
         val startedAt = System.nanoTime()
         transmitAudioFormat = ComjotTransmitAudioFormat.DIGITAL_10MS
-        val handshake = awaitModuleReady(
-            context = context,
-            baudRate = baudRate,
-            mode = ComjotProgramMode.ANALOG,
-            warm = prepareRfModuleForProgramming(ComjotProgramMode.ANALOG)
-        )
+        fun mark(label: String) {
+            Log.i(TAG, "PROFILE-TIME $label at ${(System.nanoTime() - startedAt) / 1_000_000}ms")
+        }
+        // Same probe-first rule as DMR: a module that answers is already powered.
+        suppressModulePrep = true
+        val quickProbe = probeModuleReady(context, baudRate, QUICK_PROBE_BUDGET_MS)
+        suppressModulePrep = false
+        mark("quick-probe")
+        val handshake = if (quickProbe is ComjotWriteResult.Sent && quickProbe.hasVersionResponse()) {
+            synchronized(internalSerialLock) {
+                rfModulePrepared = true
+                lastProgramMode = ComjotProgramMode.ANALOG
+                lastProgramAtNanos = System.nanoTime()
+            }
+            Log.i(TAG, "CJ-1 module answered the quick probe; skipping the RF power sequence")
+            ModuleHandshake(quickProbe, true)
+        } else {
+            val prepWarm = prepareRfModuleForProgramming(ComjotProgramMode.ANALOG)
+            mark("rf-prepared")
+            awaitModuleReady(
+                context = context,
+                baudRate = baudRate,
+                mode = ComjotProgramMode.ANALOG,
+                warm = prepWarm
+            )
+        }
+        mark("module-ready")
         val warm = handshake.warm
         val versionResult = handshake.result
         if (versionResult !is ComjotWriteResult.Sent) {
@@ -598,6 +638,11 @@ class ComjotRadioController(
 
     private fun prepareInternalControlPathLocked(serialPath: String) {
         ensureInternalControlSessionLocked(serialPath)
+        // A version probe is a question, not a program: it must not power-cycle the module before
+        // asking. Without this the probe paid the whole prep cost the skip was meant to avoid.
+        if (suppressModulePrep) {
+            return
+        }
         if (!rfModulePrepared) {
             prepareRfModuleIfPresent(force = false)
             rfModulePrepared = true
@@ -1189,6 +1234,7 @@ class ComjotRadioController(
         private const val RF_POWER_RESPONSE_WAIT_MS = 800L
         private const val MODULE_READY_WARM_BUDGET_MS = 250L
         private const val MODULE_PROBE_INTERVAL_MS = 60L
+        private const val QUICK_PROBE_BUDGET_MS = 700L
         private const val WARM_PROGRAM_WINDOW_NANOS = 600_000_000_000L
         private const val COMJOT_MIN_FRAME_BYTES = 9
         private const val MAX_READY_CAPTURE_BYTES = 4_096
