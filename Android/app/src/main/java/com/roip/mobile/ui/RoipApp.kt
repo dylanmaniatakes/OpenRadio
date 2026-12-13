@@ -1106,6 +1106,7 @@ private fun CompactRfFace(
     val profile = state.comjot.profile
     val comjot = state.comjot
     var frequencyEntryOpen by remember { mutableStateOf(false) }
+    var dmrTalkgroupOpen by remember { mutableStateOf(false) }
     val channelName = state.memories.firstOrNull { it.id == state.selectedMemoryId }?.name
         ?: modeTitle(profile.mode, comjot.developerMode)
     val detail = if (profile.mode == ComjotMode.SCANNER) {
@@ -1121,6 +1122,10 @@ private fun CompactRfFace(
                 append("  ·  ")
                 append(if (shift >= 0) "+" else "−")
                 append("%.1f".format(java.util.Locale.US, kotlin.math.abs(shift) / 1000))
+            }
+            if (profile.mode == ComjotMode.DMR) {
+                append("  ·  TG ")
+                append(profile.talkgroup)
             }
             append("  ·  ")
             append(profile.bandwidth.title)
@@ -1139,8 +1144,8 @@ private fun CompactRfFace(
                 val modes = buildList {
                     add(ComjotMode.FM)
                     add(ComjotMode.DMR)
-                    if (state.radioHardwareAvailable) add(ComjotMode.SCANNER)
                     add(ComjotMode.ROIP)
+                    if (state.radioHardwareAvailable) add(ComjotMode.SCANNER)
                 }
                 modes.forEach { mode ->
                     RadioChip(
@@ -1185,6 +1190,38 @@ private fun CompactRfFace(
                     },
                     active = comjot.pttActive || comjot.isProgrammed
                 )
+
+                if (profile.mode == ComjotMode.DMR) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        DmrControlTile(
+                            label = "TG",
+                            value = profile.talkgroup.ifBlank { "—" },
+                            modifier = Modifier.weight(1.5f),
+                            onClick = { dmrTalkgroupOpen = true }
+                        )
+                        DmrControlTile(
+                            label = "SLOT",
+                            value = profile.timeSlot,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val next = if (profile.timeSlot.trim() == "2") "1" else "2"
+                                onFieldChanged(ComjotField.TIME_SLOT, next)
+                            }
+                        )
+                        DmrControlTile(
+                            label = "CC",
+                            value = profile.colorCode,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val next = ((profile.colorCode.toIntOrNull() ?: 1) + 1) % 16
+                                onFieldChanged(ComjotField.COLOR_CODE, next.toString())
+                            }
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1235,36 +1272,9 @@ private fun CompactRfFace(
                 )
 
                 if (profile.mode == ComjotMode.DMR) {
-                    RadioCard(radius = 14, padding = 10) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text("TALKGROUP", style = RadioLabelStyle, color = RadioLabelColor)
-                                Text(
-                                    text = "TG ${profile.talkgroup}",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("RADIO", style = RadioLabelStyle, color = RadioLabelColor)
-                                Text(
-                                    text = state.dmrIdentity.ifBlank { "ID ${profile.localId}" },
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = FontFamily.Monospace
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
+                    // Same last-heard card as DMR ROIP; the TG/SLOT/CC tiles above already carry
+                    // the channel settings, so nothing here repeats them.
+                    LastHeardBlock(state = state, isAllStar = false)
                 } else if (profile.mode == ComjotMode.ROIP) {
                     RadioCard(radius = 14, padding = 10) {
                         val session = state.activeSession
@@ -1294,6 +1304,19 @@ private fun CompactRfFace(
                 }
             }
         }
+        if (dmrTalkgroupOpen) {
+            TargetEntryDialog(
+                title = "TALKGROUP",
+                hint = "TG for DMR transmit. Local hotspot group is 9.",
+                initialValue = profile.talkgroup,
+                numeric = true,
+                onDismiss = { dmrTalkgroupOpen = false },
+                onConfirm = { value ->
+                    onFieldChanged(ComjotField.TALKGROUP, value)
+                    dmrTalkgroupOpen = false
+                }
+            )
+        }
         if (frequencyEntryOpen) {
             FrequencyEntryDialog(
                 rxFrequency = profile.rxFrequency,
@@ -1309,11 +1332,6 @@ private fun CompactRfFace(
                 }
             )
         }
-
-        if (profile.mode == ComjotMode.DMR) {
-            CompactDmrSummary(state = state, provider = provider)
-        }
-
 
         compactControls?.invoke(this)
     }
@@ -1464,8 +1482,8 @@ private fun CompactRoipFace(
                 buildList {
                     add(ComjotMode.FM)
                     add(ComjotMode.DMR)
-                    if (state.radioHardwareAvailable) add(ComjotMode.SCANNER)
                     add(ComjotMode.ROIP)
+                    if (state.radioHardwareAvailable) add(ComjotMode.SCANNER)
                 }.forEach { mode ->
                     val available = state.radioHardwareAvailable || mode == ComjotMode.ROIP
                     if (!available) {
@@ -1555,7 +1573,9 @@ private fun CompactRoipFace(
             }
         }
 
-        LastHeardBlock(state = state, isAllStar = isAllStar)
+        if (!isAllStar) {
+            LastHeardBlock(state = state, isAllStar = false)
+        }
 
         Text(
             text = if (isAllStar) "Tap the node number to change it" else "Tap the talkgroup to change it",
@@ -2138,6 +2158,46 @@ private fun MiniMetric(
  * Who is talking, sized so it can be read at arm's length the way the old handheld apps did it:
  * callsign large, name under it, location and IDs small.
  */
+/** Compact DMR control tile: value big, label under it, whole tile tappable. */
+@Composable
+private fun DmrControlTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                shape = RoundedCornerShape(11.dp)
+            )
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
+        )
+        Text(
+            text = label,
+            style = RadioLabelStyle.copy(fontSize = 8.5.sp, letterSpacing = 0.9.sp),
+            color = RadioLabelColor
+        )
+    }
+}
+
 @Composable
 private fun LastHeardBlock(state: AppUiState, isAllStar: Boolean) {
     val session = state.activeSession

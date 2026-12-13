@@ -1002,8 +1002,9 @@ private data class DmrIdentity(
         fun from(sourceId: Int, json: JSONObject): DmrIdentity {
             val firstName = json.optString("fname").takeIf { it.isNotBlank() }
             val surname = json.optString("surname").takeIf { it.isNotBlank() }
-            val name = json.optString("name").takeIf { it.isNotBlank() }
-                ?: listOfNotNull(firstName, surname).joinToString(" ").takeIf { it.isNotBlank() }
+            // Prefer first + last: the plain "name" field is often just the first name.
+            val name = listOfNotNull(firstName, surname).joinToString(" ").takeIf { it.isNotBlank() }
+                ?: json.optString("name").takeIf { it.isNotBlank() }
             val location = listOf(
                 json.optString("city"),
                 json.optString("state"),
