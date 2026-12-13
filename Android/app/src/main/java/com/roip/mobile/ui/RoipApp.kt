@@ -45,6 +45,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -958,7 +961,10 @@ private fun RadioPanel(
                 null
             },
             onFieldChanged = onFieldChanged,
-            onRoipProviderSelected = onRoipProviderSelected
+            onRoipProviderSelected = onRoipProviderSelected,
+            onProviderFieldChanged = { field, value ->
+                onProviderFieldChanged(roipProvider?.type?.providerId ?: "", field, value)
+            }
         )
 
         if (!layout.compact && isRoip) {
@@ -1033,7 +1039,8 @@ private fun RadioFaceDisplay(
     modifier: Modifier = Modifier,
     compactControls: (@Composable ColumnScope.() -> Unit)? = null,
     onFieldChanged: (ComjotField, String) -> Unit,
-    onRoipProviderSelected: (String) -> Unit = {}
+    onRoipProviderSelected: (String) -> Unit = {},
+    onProviderFieldChanged: (ProviderField, String) -> Unit = { _, _ -> }
 ) {
     val profile = state.comjot.profile
     val isRoip = profile.mode == ComjotMode.ROIP
@@ -1047,7 +1054,8 @@ private fun RadioFaceDisplay(
             modifier = modifier,
             compactControls = compactControls,
             onFieldChanged = onFieldChanged,
-            onRoipProviderSelected = onRoipProviderSelected
+            onRoipProviderSelected = onRoipProviderSelected,
+            onProviderFieldChanged = onProviderFieldChanged
         )
         return
     }
@@ -1320,7 +1328,8 @@ private fun RoipFaceDisplay(
     modifier: Modifier = Modifier,
     compactControls: (@Composable ColumnScope.() -> Unit)? = null,
     onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> },
-    onRoipProviderSelected: (String) -> Unit = {}
+    onRoipProviderSelected: (String) -> Unit = {},
+    onProviderFieldChanged: (ProviderField, String) -> Unit = { _, _ -> }
 ) {
     val session = state.activeSession
     val providerName = session?.providerName ?: provider?.type?.title ?: "ROIP"
@@ -1439,9 +1448,11 @@ private fun CompactRoipFace(
     modifier: Modifier = Modifier,
     compactControls: (@Composable ColumnScope.() -> Unit)? = null,
     onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> },
-    onRoipProviderSelected: (String) -> Unit = {}
+    onRoipProviderSelected: (String) -> Unit = {},
+    onProviderFieldChanged: (ProviderField, String) -> Unit = { _, _ -> }
 ) {
     val profile = state.comjot.profile
+    var targetEditorOpen by remember { mutableStateOf(false) }
     RadioCard(radius = 22, padding = 16, modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1502,7 +1513,11 @@ private fun CompactRoipFace(
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { targetEditorOpen = true }
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
                 )
                 Text(
                     text = server,
@@ -1545,6 +1560,12 @@ private fun CompactRoipFace(
             CompactDmrSummary(state = state, provider = provider)
         }
 
+        Text(
+            text = if (isAllStar) "Tap the node number to change it" else "Tap the talkgroup to change it",
+            style = RadioLabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
+            color = RadioLabelColor
+        )
+
         if (!isAllStar) {
             Text(
                 text = if (profile.talkgroup == "9") {
@@ -1561,6 +1582,72 @@ private fun CompactRoipFace(
 
         compactControls?.invoke(this)
     }
+
+    if (targetEditorOpen) {
+        TargetEntryDialog(
+            title = if (isAllStar) "REMOTE NODE" else "TALKGROUP",
+            hint = if (isAllStar) {
+                "The node you want to call, e.g. 56594"
+            } else {
+                "TG to activate. 9 is local only, 4000 unlinks"
+            },
+            initialValue = provider?.target.orEmpty(),
+            numeric = true,
+            onDismiss = { targetEditorOpen = false },
+            onConfirm = { value ->
+                onProviderFieldChanged(ProviderField.TARGET, value)
+                targetEditorOpen = false
+            }
+        )
+    }
+}
+
+/** Numeric target entry, in the spirit of the RF keypad: tap the value on the face, type, done. */
+@Composable
+private fun TargetEntryDialog(
+    title: String,
+    hint: String,
+    initialValue: String,
+    numeric: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val draft = remember { mutableStateOf(initialValue) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                style = RadioLabelStyle.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
+                color = RadioLabelColor
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft.value,
+                    onValueChange = { value ->
+                        draft.value = if (numeric) {
+                            value.filter(Char::isDigit).take(7)
+                        } else {
+                            value.uppercase().take(12)
+                        }
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Light
+                    ),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text
+                    )
+                )
+                Text(hint, style = RadioLabelStyle.copy(fontSize = 9.sp), color = RadioLabelColor)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(draft.value) }) { Text("SET") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("CANCEL") } }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
