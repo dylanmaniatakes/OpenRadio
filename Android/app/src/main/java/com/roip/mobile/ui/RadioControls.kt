@@ -46,54 +46,88 @@ fun RadioNumericTile(
     modifier: Modifier = Modifier,
     onChange: (Int) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
     val current = value.toIntOrNull() ?: min
 
-    Column(
-        modifier = modifier
-            .background(color = Color(0x0BFFFFFF), shape = RoundedCornerShape(16.dp))
-            .border(width = 1.dp, color = Color(0x14FFFFFF), shape = RoundedCornerShape(16.dp))
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(text = label, style = RadioLabelStyle, color = RadioLabelColor, maxLines = 1)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            if (expanded) {
-                TileStepButton("–", enabled = current > min) {
-                    onChange((current - 1).coerceAtLeast(min))
+    TileSurface(label = label, value = current.toString(), modifier = modifier) { open = true }
+
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = {
+                TextButton(onClick = { open = false }) {
+                    Text("DONE", fontWeight = FontWeight.Black)
+                }
+            },
+            title = { Text(label, style = RadioLabelStyle.copy(fontSize = 12.sp)) },
+            text = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PopupStepKey("–", enabled = current > min) {
+                        onChange((current - 1).coerceAtLeast(min))
+                    }
+                    Text(
+                        text = current.toString(),
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Light
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    PopupStepKey("+", enabled = current < max) {
+                        onChange((current + 1).coerceAtMost(max))
+                    }
                 }
             }
-            Text(
-                text = current.toString(),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-            if (expanded) {
-                TileStepButton("+", enabled = current < max) {
-                    onChange((current + 1).coerceAtMost(max))
-                }
-            }
-        }
+        )
     }
 }
 
 @Composable
-private fun TileStepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun TileSurface(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .background(color = Color(0x0BFFFFFF), shape = RoundedCornerShape(16.dp))
+            .border(width = 1.dp, color = Color(0x14FFFFFF), shape = RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(text = label, style = RadioLabelStyle, color = RadioLabelColor, maxLines = 1)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun PopupStepKey(label: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(64.dp)
             .background(
-                color = if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color(0x0AFFFFFF),
-                shape = RoundedCornerShape(10.dp)
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                } else {
+                    Color(0x0AFFFFFF)
+                },
+                shape = RoundedCornerShape(18.dp)
             )
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
@@ -102,12 +136,12 @@ private fun TileStepButton(label: String, enabled: Boolean, onClick: () -> Unit)
             text = label,
             color = if (enabled) MaterialTheme.colorScheme.primary else RadioLabelColor.copy(alpha = 0.5f),
             fontWeight = FontWeight.Black,
-            fontSize = 17.sp
+            fontSize = 26.sp
         )
     }
 }
 
-/** Tile whose tap opens a set of options (bandwidth, power). */
+/** Tile whose tap opens a popup with the options (bandwidth, power). */
 @Composable
 fun <T> RadioOptionTile(
     label: String,
@@ -117,65 +151,57 @@ fun <T> RadioOptionTile(
     modifier: Modifier = Modifier,
     onSelected: (T) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier
-            .background(color = Color(0x0BFFFFFF), shape = RoundedCornerShape(16.dp))
-            .border(width = 1.dp, color = Color(0x14FFFFFF), shape = RoundedCornerShape(16.dp))
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(text = label, style = RadioLabelStyle, color = RadioLabelColor, maxLines = 1)
-        if (expanded) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                options.forEach { option ->
-                    val isSelected = option == selected
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .background(
+    TileSurface(label = label, value = title(selected).uppercase(), modifier = modifier) { open = true }
+
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = {
+                TextButton(onClick = { open = false }) {
+                    Text("CLOSE", fontWeight = FontWeight.Black)
+                }
+            },
+            title = { Text(label, style = RadioLabelStyle.copy(fontSize = 12.sp)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.forEach { option ->
+                        val isSelected = option == selected
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .background(
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                    } else {
+                                        Color(0x0FFFFFFF)
+                                    },
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable {
+                                    onSelected(option)
+                                    open = false
+                                }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = title(option),
+                                style = MaterialTheme.typography.titleMedium,
                                 color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                                    MaterialTheme.colorScheme.primary
                                 } else {
-                                    Color(0x0FFFFFFF)
+                                    MaterialTheme.colorScheme.onSurface
                                 },
-                                shape = RoundedCornerShape(10.dp)
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                             )
-                            .clickable {
-                                onSelected(option)
-                                expanded = false
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = title(option).uppercase(),
-                            style = RadioLabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else RadioLabelColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        }
                     }
                 }
             }
-        } else {
-            Text(
-                text = title(selected).uppercase(),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        )
     }
 }
 

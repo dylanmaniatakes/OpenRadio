@@ -906,17 +906,6 @@ private fun RadioPanel(
                             onClick = onPrimaryAction
                         )
                     }
-
-                    RadioQuickControls(
-                        state = state,
-                        provider = roipProvider,
-                        layout = layout,
-                        onFieldChanged = onFieldChanged,
-                        onProviderFieldChanged = onProviderFieldChanged,
-                        onRoipOperationModeChanged = onRoipOperationModeChanged,
-                        onRoipProviderSelected = onRoipProviderSelected,
-                        onSendAllStarDtmf = onSendAllStarDtmf
-                    )
                 }
             } else {
                 null
