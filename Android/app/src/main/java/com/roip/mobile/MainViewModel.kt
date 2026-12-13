@@ -405,6 +405,8 @@ class MainViewModel(
     }
 
     fun updateProvider(providerId: String, field: ProviderField, value: String) {
+        val before = _uiState.value.providers.firstOrNull { it.type.providerId == providerId }
+        val changedTarget = field == ProviderField.TARGET && before?.target != value
         _uiState.update { current ->
             current.copy(
                 providers = current.providers.map { profile ->
@@ -417,6 +419,9 @@ class MainViewModel(
             )
         }
         persistNow()
+        if (changedTarget) {
+            autoConnectRoip(providerId, "Applying ${if (providerId == ALLSTAR_PROVIDER_ID) "node $value" else "TG $value"}")
+        }
     }
 
     fun scanBrandmeisterQr(context: Context, providerId: String) {
@@ -797,6 +802,36 @@ class MainViewModel(
             )
         }
         persistNow()
+
+        // Switching network in ROIP is a channel change: come up on the new one without a second tap.
+        autoConnectRoip(provider.type.providerId, "Switching to ${provider.type.title}")
+    }
+
+    /**
+     * Bring the selected ROIP network up by itself after the operator changes network or target.
+     *
+     * A channel change on a radio should land you on the new channel, not on a button.
+     */
+    private fun autoConnectRoip(providerId: String, reason: String) {
+        val snapshot = _uiState.value
+        if (snapshot.comjot.profile.mode != ComjotMode.ROIP) {
+            return
+        }
+        if (snapshot.isBusy) {
+            return
+        }
+        val current = snapshot.activeSession
+        if (current != null && current.providerId == providerId && reason.startsWith("Switching")) {
+            return
+        }
+        _uiState.update { it.copy(lastSyncLabel = reason) }
+        viewModelScope.launch {
+            if (current != null) {
+                disconnect()
+                delay(400)
+            }
+            connect(providerId)
+        }
     }
 
     fun shouldInterceptVolumeKeysForKnob(): Boolean {

@@ -1555,6 +1555,8 @@ private fun CompactRoipFace(
             }
         }
 
+        LastHeardBlock(state = state, isAllStar = isAllStar)
+
         if (isAllStar) {
             CompactAllStarSummary(provider = provider)
         } else {
@@ -2132,6 +2134,95 @@ private fun MiniMetric(
             text = value,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Black,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Who is talking, sized so it can be read at arm's length the way the old handheld apps did it:
+ * callsign large, name under it, location and IDs small.
+ */
+@Composable
+private fun LastHeardBlock(state: AppUiState, isAllStar: Boolean) {
+    val session = state.activeSession
+    val lookup = state.callerLookup
+    val callsign = session?.lastInboundCallsign
+        ?: lookup?.callsign?.takeIf { it.isNotBlank() }
+    val sourceId = session?.lastInboundSourceId
+    val name = session?.lastInboundName ?: lookup?.name
+    val location = session?.lastInboundLocation ?: lookup?.location
+    val slot = session?.lastInboundSlot
+    val lastAt = session?.lastInboundDmrAtMillis
+    val elapsed = lastAt?.let { millis ->
+        val seconds = ((System.currentTimeMillis() - millis) / 1000).coerceAtLeast(0)
+        when {
+            seconds < 60 -> "${seconds}s"
+            seconds < 3600 -> "${seconds / 60}m"
+            else -> "${seconds / 3600}h"
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.07f),
+                shape = RoundedCornerShape(12.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = callsign ?: sourceId?.let { "ID $it" } ?: "NO CALLER YET",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 26.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Column(horizontalAlignment = Alignment.End) {
+                if (!isAllStar) {
+                    Text(
+                        text = listOfNotNull(
+                            slot?.let { "SLOT $it" },
+                            sourceId?.let { "ID $it" }
+                        ).joinToString(" · ").ifBlank { "—" },
+                        style = RadioLabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
+                        color = RadioLabelColor
+                    )
+                }
+                if (elapsed != null) {
+                    Text(
+                        text = "LAST $elapsed AGO",
+                        style = RadioLabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
+                        color = RadioLabelColor
+                    )
+                }
+            }
+        }
+        Text(
+            text = name?.takeIf { it.isNotBlank() } ?: "Name not known yet",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium, fontSize = 13.sp),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = location?.takeIf { it.isNotBlank() } ?: "Location not known yet",
+            style = RadioLabelStyle.copy(fontSize = 10.sp, letterSpacing = 0.4.sp),
+            color = RadioLabelColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
