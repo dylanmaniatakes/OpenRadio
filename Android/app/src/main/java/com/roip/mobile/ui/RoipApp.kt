@@ -1370,7 +1370,8 @@ private fun RoipFaceDisplay(
             modifier = modifier,
             compactControls = compactControls,
             onFieldChanged = onFieldChanged,
-            onRoipProviderSelected = onRoipProviderSelected
+            onRoipProviderSelected = onRoipProviderSelected,
+            onProviderFieldChanged = onProviderFieldChanged
         )
         return
     }
