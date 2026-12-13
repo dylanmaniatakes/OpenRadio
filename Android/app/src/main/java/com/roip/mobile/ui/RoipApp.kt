@@ -1567,6 +1567,17 @@ private fun CompactRoipFace(
             color = RadioLabelColor
         )
 
+        // A failed connect must be readable on the operating screen, not buried in Settings.
+        state.errorMessage?.let { message ->
+            Text(
+                text = message,
+                style = RadioLabelStyle.copy(fontSize = 9.5.sp, letterSpacing = 0.3.sp),
+                color = Color(0xFFFF8A80),
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
         if (!isAllStar) {
             Text(
                 text = if (profile.talkgroup == "9") {

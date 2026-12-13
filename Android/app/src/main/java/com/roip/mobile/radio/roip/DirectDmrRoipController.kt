@@ -824,7 +824,8 @@ class DirectDmrRoipController(
         val packet = receive(socket)
         logPacket(stage, packet)
         if (packet.startsWith("MSTNAK")) {
-            val message = "BrandMeister rejected direct DMR $stage. Check hotspot ID, callsign, and hotspot security password. Response: ${packet.asciiPrefix()} hex=${packet.hexSummary()}"
+            val message = "BrandMeister rejected the direct login: ${decodeNakReason(packet)}. " +
+                "Response: ${packet.asciiPrefix()} hex=${packet.hexSummary()}"
             Log.w(TAG, message)
             throw IllegalStateException(message)
         }
@@ -862,7 +863,8 @@ class DirectDmrRoipController(
         return if (stage == "hotspot profile") {
             "BrandMeister accepted the password, then rejected the hotspot profile. Check that callsign matches the Radio ID, the hotspot ID/ESSID exists in SelfCare, RX/TX are valid Hz or MHz, and Software ID/Package ID match an MMDVM-style hotspot. Response: ${packet.asciiPrefix()} hex=${packet.hexSummary()}"
         } else {
-            "BrandMeister rejected direct DMR $stage. Response: ${packet.asciiPrefix()} hex=${packet.hexSummary()}"
+            "BrandMeister rejected the direct DMR $stage: ${decodeNakReason(packet)}. " +
+                "Response: ${packet.asciiPrefix()} hex=${packet.hexSummary()}"
         }
     }
 
@@ -1091,8 +1093,14 @@ private data class DirectDmrConfig(
             require(callsign.isNotBlank()) {
                 "ROIP callsign is required for the DMR hotspot profile"
             }
-            require(repeaterId.all(Char::isDigit) && repeaterId.length in 6..9) {
-                "DMR hotspot ID must be a 6-9 digit numeric ID. BrandMeister hotspots usually use your 7-digit Radio ID plus a 2-digit ESSID."
+            require(repeaterId.all(Char::isDigit) && repeaterId.length == 9) {
+                if (repeaterId.all(Char::isDigit) && repeaterId.length == 7) {
+                    "DMR hotspot ID needs 9 digits: your 7-digit Radio ID $repeaterId plus a 2-digit " +
+                        "ESSID, e.g. ${repeaterId}01. A 7-digit ID is a Radio ID and the master " +
+                        "rejects it as an invalid repeater ID."
+                } else {
+                    "DMR hotspot ID must be 9 digits: 7-digit Radio ID plus a 2-digit ESSID (e.g. 310397201)."
+                }
             }
             require(provider.serverHost.isNotBlank()) {
                 "DMR: no master host set. Use ${provider.type.title} defaults (e.g. 3102.master.brandmeister.network)"
@@ -1206,6 +1214,26 @@ private fun buildPingPacket(repeaterId: String): ByteArray {
 private fun buildClosePacket(repeaterId: String): ByteArray {
     return "RPTCL".asciiBytes() + encodeRepeaterId(repeaterId)
 }
+
+/**
+ * BrandMeister answers a bad login with MSTNAK plus a reason byte. Turn it into the fix, because
+ * "MSTNAK hex=4d 53 ..." tells an operator nothing.
+ */
+private fun decodeNakReason(packet: ByteArray): String {
+    val reason = packet.getOrNull(NAK_REASON_OFFSET)?.toInt()?.and(0xFF)
+    return when (reason) {
+        0x01 -> "invalid login (check the hotspot ID)"
+        0x02 -> "invalid password - use the SelfCare Hotspot Security password, not your website login"
+        0x04 -> "invalid repeater ID - BrandMeister wants 7-digit Radio ID + 2-digit ESSID"
+        0x05 -> "invalid callsign"
+        0x06 -> "invalid talkgroup"
+        null -> "reason missing from the response"
+        else -> "reason code 0x${reason.toString(16).uppercase()} (ID/password mismatch, or this ID is " +
+            "already logged in from another hotspot)"
+    }
+}
+
+private const val NAK_REASON_OFFSET = 6
 
 private fun encodeRepeaterId(repeaterId: String): ByteArray {
     val numeric = repeaterId.toLongOrNull()
