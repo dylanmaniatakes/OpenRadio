@@ -1542,18 +1542,28 @@ private data class AllStarIaxConfig(
                 "AllStar IAX controller can only connect AllStar profiles"
             }
             val port = provider.serverPort.toIntOrNull()?.takeIf { it in 1..65535 }
-                ?: throw IllegalArgumentException("AllStar IAX port must be 1-65535")
+                ?: throw IllegalArgumentException("AllStar: port must be 1-65535 (4569 unless your node says otherwise)")
             val localNode = provider.stationId.onlyDigits()
-                .ifBlank { throw IllegalArgumentException("AllStar Local Node is required") }
+                .ifBlank { throw IllegalArgumentException("AllStar: set your own node number (Local node)") }
             val password = provider.password.ifBlank {
-                throw IllegalArgumentException("AllStar Node password is required")
+                val callsign = provider.callsign.trim().uppercase()
+                throw IllegalArgumentException(
+                    if (callsign.isNotEmpty()) {
+                        "AllStar: enter the allstarlink.org password for $callsign"
+                    } else {
+                        "AllStar: enter your node password (or allstarlink.org password with App Auth)"
+                    }
+                )
             }
             val remoteNode = provider.target.onlyDigits()
             val hostOverride = provider.serverHost.trim().removePrefix("iax://").removePrefix("iax:")
             val directNodeLookup = hostOverride.isAutoAllStarHost()
             val host = if (directNodeLookup) {
                 remoteNode.ifBlank {
-                    throw IllegalArgumentException("AllStar Remote Node is required when server is blank or Auto")
+                    throw IllegalArgumentException(
+                        "AllStar: enter the node you want to call in Target (e.g. 56594), " +
+                            "or set a server host instead of Auto"
+                    )
                 }.let { "$it.$ALLSTAR_NODE_DNS_DOMAIN" }
             } else {
                 hostOverride

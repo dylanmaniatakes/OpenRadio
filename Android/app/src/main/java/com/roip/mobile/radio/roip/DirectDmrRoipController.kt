@@ -1094,6 +1094,16 @@ private data class DirectDmrConfig(
             require(repeaterId.all(Char::isDigit) && repeaterId.length in 6..9) {
                 "DMR hotspot ID must be a 6-9 digit numeric ID. BrandMeister hotspots usually use your 7-digit Radio ID plus a 2-digit ESSID."
             }
+            require(provider.serverHost.isNotBlank()) {
+                "DMR: no master host set. Use ${provider.type.title} defaults (e.g. 3102.master.brandmeister.network)"
+            }
+            require(provider.password.isNotBlank()) {
+                "DMR: enter your hotspot security password - the BrandMeister SelfCare Hotspot Security " +
+                    "password, not your website login"
+            }
+            require(provider.target.trim().isNotEmpty()) {
+                "DMR: enter a talkgroup to activate (TG 9 is local-only on the hotspot; TG 4000 unlinks)"
+            }
 
             return DirectDmrConfig(
                 providerId = provider.type.providerId,
