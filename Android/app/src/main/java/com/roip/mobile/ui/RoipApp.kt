@@ -996,7 +996,8 @@ private fun RadioFaceDisplay(
             isAllStar = isAllStar,
             layout = layout,
             modifier = modifier,
-            compactControls = compactControls
+            compactControls = compactControls,
+            onFieldChanged = onFieldChanged
         )
         return
     }
@@ -1267,7 +1268,8 @@ private fun RoipFaceDisplay(
     isAllStar: Boolean,
     layout: AppLayoutMetrics,
     modifier: Modifier = Modifier,
-    compactControls: (@Composable ColumnScope.() -> Unit)? = null
+    compactControls: (@Composable ColumnScope.() -> Unit)? = null,
+    onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> }
 ) {
     val session = state.activeSession
     val providerName = session?.providerName ?: provider?.type?.title ?: "ROIP"
@@ -1306,7 +1308,8 @@ private fun RoipFaceDisplay(
             isAllStar = isAllStar,
             layout = layout,
             modifier = modifier,
-            compactControls = compactControls
+            compactControls = compactControls,
+            onFieldChanged = onFieldChanged
         )
         return
     }
@@ -1382,55 +1385,88 @@ private fun CompactRoipFace(
     isAllStar: Boolean,
     layout: AppLayoutMetrics,
     modifier: Modifier = Modifier,
-    compactControls: (@Composable ColumnScope.() -> Unit)? = null
+    compactControls: (@Composable ColumnScope.() -> Unit)? = null,
+    onFieldChanged: (ComjotField, String) -> Unit = { _, _ -> }
 ) {
-    RadioDisplayPanel(layout = layout, modifier = modifier) {
-        IndicatorStrip(state, compact = layout.lowPowerUi)
+    RadioCard(radius = 22, padding = 16, modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf(ComjotMode.FM, ComjotMode.DMR, ComjotMode.ROIP).forEach { mode ->
+                    val available = state.radioHardwareAvailable || mode == ComjotMode.ROIP
+                    if (!available) {
+                        return@forEach
+                    }
+                    RadioChip(
+                        label = modeTitle(mode, state.comjot.developerMode).uppercase(),
+                        selected = state.comjot.profile.mode == mode,
+                        modifier = Modifier.width(44.dp),
+                        onClick = { onFieldChanged(ComjotField.MODE, mode.name) }
+                    )
+                }
+            }
+            Text(
+                text = state.gridSquare.ifBlank { "——" },
+                style = RadioLabelStyle.copy(fontSize = 10.sp),
+                color = RadioLabelColor
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusPill(sessionLabel)
                 Text(
                     text = providerName,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Black,
+                    style = RadioLabelStyle.copy(fontSize = 11.sp, letterSpacing = 1.8.sp),
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (layout.tiny) operation else server,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = target,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Light,
+                        fontSize = if (layout.tiny) 40.sp else 46.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = server,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RadioLabelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = operation,
+                    style = RadioLabelStyle.copy(fontSize = 9.5.sp),
+                    color = RadioLabelColor,
+                    maxLines = 1
+                )
             }
-            StatusPill(sessionLabel)
         }
-        Text(
-            text = target,
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Black,
-                fontSize = if (layout.tiny) 30.sp else 34.sp,
-                lineHeight = if (layout.tiny) 34.sp else 38.sp
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+
         if (isAllStar) {
             CompactAllStarSummary(provider = provider)
         } else {
             CompactDmrSummary(state = state, provider = provider)
         }
-        CompactRoipStatusRail(
-            state = state,
-            server = server,
-            operation = operation,
-            modifier = Modifier.weight(1f)
-        )
+
         compactControls?.invoke(this)
     }
 }

@@ -568,6 +568,16 @@ class MainViewModel(
         if (field == ComjotField.MODE && previousMode == ComjotMode.ROIP && nextMode != ComjotMode.ROIP) {
             disconnect()
         }
+        if (field == ComjotField.MODE && nextMode == ComjotMode.FM && previousMode != ComjotMode.FM) {
+            // Entering FM from another mode: ham FM is wide unless the operator says otherwise.
+            _uiState.update { current ->
+                if (current.comjot.profile.bandwidth == ComjotBandwidth.WIDE) {
+                    current
+                } else {
+                    current.copy(comjot = current.comjot.copy(profile = current.comjot.profile.copy(bandwidth = ComjotBandwidth.WIDE)))
+                }
+            }
+        }
         if (field == ComjotField.SQUELCH) {
             appContext?.let { context -> applyLiveAnalogProfile(context) }
         } else {

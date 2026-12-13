@@ -353,7 +353,8 @@ data class ComjotProfile(
     val talkgroup: String = "91",
     val colorCode: String = "1",
     val timeSlot: String = "1",
-    val bandwidth: ComjotBandwidth = ComjotBandwidth.NARROW,
+    // Ham FM is wide: 25 kHz channels with full deviation. Narrow is an opt-in per channel.
+    val bandwidth: ComjotBandwidth = ComjotBandwidth.WIDE,
     val squelch: String = "5",
     val rxToneMode: ComjotToneMode = ComjotToneMode.OFF,
     val rxToneCode: String = "None",
