@@ -73,6 +73,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -140,6 +142,10 @@ class MainViewModel(
 
     private val _cwState = MutableStateFlow(CwUiState())
     val cwState: StateFlow<CwUiState> = _cwState.asStateFlow()
+
+    private val roipSwitchMutex = Mutex()
+    private var roipSwitchJob: Job? = null
+    private var roipSwitchPending = false
 
     private val _aprsState = MutableStateFlow(AprsUiState())
     val aprsState: StateFlow<AprsUiState> = _aprsState.asStateFlow()
@@ -590,6 +596,11 @@ class MainViewModel(
         if (field == ComjotField.MODE && previousMode == ComjotMode.ROIP && nextMode != ComjotMode.ROIP) {
             disconnect()
         }
+        // ROIP has no business on the RF speaker: the module keeps demodulating whatever the channel
+        // is tuned to, which is why squelch breaks were audible while only ROIP was in use.
+        if (field == ComjotField.MODE && previousMode != nextMode) {
+            appContext?.let { context -> setRfSpeakerSilenced(context, silent = nextMode == ComjotMode.ROIP) }
+        }
         if (field == ComjotField.MODE && nextMode == ComjotMode.FM && previousMode != ComjotMode.FM) {
             // Entering FM from another mode: ham FM is wide unless the operator says otherwise.
             _uiState.update { current ->
@@ -814,29 +825,38 @@ class MainViewModel(
      */
     private fun autoConnectRoip(providerId: String, reason: String) {
         val snapshot = _uiState.value
+        Log.i(TAG, "autoConnect $providerId ($reason) mode=${snapshot.comjot.profile.mode} busy=${snapshot.isBusy} session=${snapshot.activeSession?.providerId}/${snapshot.activeSession?.phase} pending=$roipSwitchPending")
         if (snapshot.comjot.profile.mode != ComjotMode.ROIP) {
+            Log.i(TAG, "autoConnect skipped: not in ROIP mode")
             return
         }
-        if (snapshot.isBusy) {
-            return
-        }
+        // No isBusy gate here: disconnect() sets isBusy before it launches, so gating on it made a
+        // switch-while-connected silently do nothing. Serialize instead, and let the newest tap win.
         val current = snapshot.activeSession
         // Tapping the network you are already on is a no-op only when it is actually up.
         if (current != null && current.providerId == providerId && reason.startsWith("Switching")) {
             return
         }
         _uiState.update { it.copy(lastSyncLabel = reason) }
-        viewModelScope.launch {
-            if (current != null) {
-                disconnect()
-                // connect() refuses while a session object is still around, so wait for teardown.
-                var waited = 0L
-                while (_uiState.value.activeSession != null && waited < 4_000L) {
-                    delay(50)
-                    waited += 50
+        roipSwitchJob?.cancel()
+        roipSwitchJob = viewModelScope.launch {
+            roipSwitchMutex.withLock {
+                if (_uiState.value.activeSession != null) {
+                    disconnect()
+                    var waited = 0L
+                    while (_uiState.value.activeSession != null && waited < 5_000L) {
+                        delay(50)
+                        waited += 50
+                    }
                 }
+                // A cancelled connect can leave the busy flag set; connect() refuses while it is.
+                var busyWaited = 0L
+                while (_uiState.value.isBusy && busyWaited < 3_000L) {
+                    delay(50)
+                    busyWaited += 50
+                }
+                connect(providerId)
             }
-            connect(providerId)
         }
     }
 
@@ -1860,8 +1880,29 @@ class MainViewModel(
                 current.copy(activeSession = null, errorMessage = snapshot.activeSession.statusMessage)
             }
         } else if (snapshot.activeSession != null) {
+            // Replacing a live session is a channel change, not an error: tear it down and go.
+            // A session that is not actually up must never block a fresh connect - a stale object
+            // left behind by a cancelled switch was making "sometimes it works" happen.
+            val live = snapshot.activeSession.phase in listOf("connected", "transmitting", "authorizing", "registering")
+            if (live && snapshot.activeSession.providerId == providerId) {
+                return
+            }
             _uiState.update { current ->
-                current.copy(lastSyncLabel = "Disconnect current ROIP session first")
+                current.copy(lastSyncLabel = "Switching ROIP provider")
+            }
+            // Kick the teardown, then retry once it has landed (the switch guard above prevents a loop).
+            if (!roipSwitchPending) {
+                roipSwitchPending = true
+                viewModelScope.launch {
+                    disconnect()
+                    var waited = 0L
+                    while (_uiState.value.activeSession != null && waited < 5_000L) {
+                        delay(50)
+                        waited += 50
+                    }
+                    roipSwitchPending = false
+                    connect(providerId)
+                }
             }
             return
         }
@@ -3760,5 +3801,19 @@ class MainViewModel(
         return String.format("%02d:%02d:%02d", now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), now.get(java.util.Calendar.SECOND))
     }
 
+
+
+    /**
+     * Mute or unmute the module's own speaker. ROIP audio comes from the network, so the FM
+     * demodulator behind it must not be heard; leaving ROIP restores the operator's volume.
+     */
+    private fun setRfSpeakerSilenced(context: Context, silent: Boolean) {
+        val baudRate = _uiState.value.comjot.profile.baudRate.toIntOrNull() ?: return
+        val level = if (silent) 0 else (_uiState.value.comjot.profile.volume.toIntOrNull() ?: 6)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { comjotController.setVolume(context, level, baudRate) }
+                .onFailure { Log.w(TAG, "RF speaker mute=$silent failed", it) }
+        }
+    }
 
 }
