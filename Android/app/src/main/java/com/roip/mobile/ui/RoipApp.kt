@@ -1557,12 +1557,6 @@ private fun CompactRoipFace(
 
         LastHeardBlock(state = state, isAllStar = isAllStar)
 
-        if (isAllStar) {
-            CompactAllStarSummary(provider = provider)
-        } else {
-            CompactDmrSummary(state = state, provider = provider)
-        }
-
         Text(
             text = if (isAllStar) "Tap the node number to change it" else "Tap the talkgroup to change it",
             style = RadioLabelStyle.copy(fontSize = 9.sp, letterSpacing = 0.6.sp),
