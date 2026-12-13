@@ -72,3 +72,49 @@ profile back to the module, plus the value shown in the channel status readout.
 - Measured on the handset: a physical key reports `KEYCODE_F9 (code 139, scan 67)` and is unmapped, so
   at least one radio key currently does nothing. The mapper's new "Last input:" line is how the rest
   get identified — press each key once and record the result here.
+
+## Direct requests from Dylan (2026-12-11)
+
+### Battery percentage in the fullscreen UI
+
+`MainActivity` hides the system bars (`WindowInsetsControllerCompat.hide(systemBars())`), so the
+Android status-bar battery icon is never visible. Add a compact battery percentage — with a charging
+glyph when plugged in — to the shared header used by every face (`OperatorHeader` / `PageHeader`),
+reading `BatteryManager` from the `ACTION_BATTERY_CHANGED` broadcast. Keep it out of the settings-only
+surface; this is an operating-face indicator.
+
+**Acceptance:** fullscreen on the CJ-1, the percentage updates while discharging and charging, and it
+does not consume a row that pushes the frequency/name layout off the 480×800 face.
+
+### AllStar ROIP drops after a few minutes
+
+DMR ROIP is stable; AllStar sessions disconnect after a few minutes and require a manual reconnect.
+`AllStarIaxRoipController` already starts `keepAliveJob` and `registrationRefreshJob` — investigate
+whether the IAX keepalive is dying, the AllStar HTTP registration refresh is failing/expiring, the
+socket is timing out, or the far end is hanging up. Log the disconnect phase/reason and the last
+successful keepalive/refresh timestamp so the next drop is diagnosable rather than guessed.
+
+**Acceptance:** an idle AllStar session survives at least 30 minutes, and a real drop names its cause
+in the log and on the ROIP face.
+
+### ROIP auto-connect on startup is hit-or-miss
+
+FM and DMR startup reliably restore/connect; ROIP sometimes lands disconnected. The startup path goes
+through `autoConnectRoip(...)`, which already logs `mode/busy/session provider+phase/pending`; trace the
+restore ordering (mode → selected provider/target → `connect()`), the `activeSession`/`isBusy` gate,
+and whether a stale session object from the previous process blocks the first connect. The recent
+auto-connect blocker fixes removed two known cases, but this cold-start report still stands.
+
+**Acceptance:** repeated cold starts with a saved ROIP profile connect to the last provider/target every
+time, and any skip is explained by one log line.
+
+### Tap a caller ID/callsign to open QRZ
+
+`CompactCallerDetails` already has QRZ/QTH/FCC buttons, but the large callsign in `LastHeardBlock` is
+plain text. Make the callsign itself tappable in both the ROIP and DMR last-heard cards: normalize the
+callsign, open `qrzLookupUrl()` through the Compose `LocalUriHandler` (default browser), and leave
+`ID <n>` / "NO CALLER YET" non-clickable because they are not callsigns. Keep the existing explicit
+buttons as the secondary affordance.
+
+**Acceptance:** tapping a real callsign opens `https://www.qrz.com/db/<callsign>` in the default browser;
+tapping an ID-only caller does nothing.
