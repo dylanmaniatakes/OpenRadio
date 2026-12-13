@@ -2646,6 +2646,15 @@ class MainViewModel(
             stopCwDecodeInternal()
         }
 
+        // MCW only gains anything from the narrow channel: same tone in half the deviation is a
+        // tighter, cleaner keyed signal. Re-program narrow first (warm, ~0.3 s) if it is not already.
+        val needsNarrow = current.comjot.profile.bandwidth != ComjotBandwidth.NARROW
+        if (needsNarrow) {
+            _uiState.update { state ->
+                state.copy(comjot = state.comjot.copy(profile = state.comjot.profile.copy(bandwidth = ComjotBandwidth.NARROW)))
+            }
+        }
+
         _cwState.update {
             it.copy(
                 sending = true,
@@ -2656,6 +2665,26 @@ class MainViewModel(
         }
 
         cwTransmitJob = viewModelScope.launch {
+            if (needsNarrow) {
+                runCatching { sendComjotProfile(applicationContext) }
+                    .onSuccess { applied ->
+                        if (applied !is ComjotWriteResult.Sent) {
+                            _cwState.update {
+                                it.copy(
+                                    sending = false,
+                                    errorMessage = "Could not switch to narrow for CW: " + applied.hotspotMessage()
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    .onFailure { error ->
+                        _cwState.update {
+                            it.copy(sending = false, errorMessage = "Could not switch to narrow for CW: ${error.message}")
+                        }
+                        return@launch
+                    }
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     cwController.transmit(

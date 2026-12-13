@@ -3674,7 +3674,6 @@ private fun MemoryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        StatusPill(memory.type.title)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = memory.name,
