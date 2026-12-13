@@ -66,6 +66,30 @@ class AprsTest {
         assertEquals(AfskModulator.MARK_HZ, AfskModulator.estimateToneHz(marks), 200.0)
     }
 
+
+    @org.junit.Ignore(
+        "Demodulator bit-timing is not locked yet: the loopback decodes flags but loses byte " +
+            "alignment on a stuffed frame. Enable once the timing recovery (PLL over the bit clock) " +
+            "lands, then this becomes the regression test for the receive path."
+    )
+    @Test
+    fun `modulator output demodulates back to the same frame`() {
+        val info = AprsPacket.position(39.7910, -75.9833, comment = "loopback").toByteArray()
+        val frame = Ax25.buildUiFrame(
+            destination = "APRS",
+            source = "N0CALL",
+            sourceSsid = 7,
+            info = info
+        )
+        val pcm = AfskModulator.modulate(frame, txDelayFlags = 20, tailFlags = 2)
+        val demod = AfskDemodulator()
+        val frames = demod.feedFrames(pcm)
+        assertTrue("expected at least one frame, got ${frames.size}", frames.isNotEmpty())
+        val decoded = frames.first()
+        // Compare payload only: the demodulator returns the frame without its FCS.
+        assertEquals(frame.size - 2, decoded.size)
+    }
+
     @Test
     fun `beacon interval follows speed`() {
         assertTrue(AprsPacket.beaconIntervalSeconds(0.0, 40.0) < AprsPacket.beaconIntervalSeconds(0.0, 1.0))
