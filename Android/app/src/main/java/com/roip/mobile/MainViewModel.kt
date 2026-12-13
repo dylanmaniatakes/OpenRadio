@@ -55,6 +55,8 @@ import com.roip.mobile.radio.comjot.ComjotPacket
 import com.roip.mobile.radio.comjot.ComjotRadioController
 import com.roip.mobile.radio.comjot.ComjotWriteResult
 import com.roip.mobile.radio.cw.CwDecoder
+import com.roip.mobile.radio.cw.CwSettings
+import com.roip.mobile.radio.cw.MorseCodec
 import com.roip.mobile.radio.cw.CwDecoderStatus
 import com.roip.mobile.radio.cw.CwController
 import com.roip.mobile.radio.cw.CwTransmitResult
@@ -1611,6 +1613,7 @@ class MainViewModel(
         val snapshot = _uiState.value
         val fallbackName = when (type) {
             MemoryType.REPEATER -> "Repeater ${snapshot.comjot.profile.rxFrequency}"
+            MemoryType.SIMPLEX -> "Simplex ${snapshot.comjot.profile.rxFrequency}"
             MemoryType.DMR_NODE -> "DMR TG ${snapshot.comjot.profile.talkgroup}"
             MemoryType.ROIP_FAVORITE -> "ROIP ${snapshot.selectedRoipProvider()?.target.orEmpty()}"
         }
@@ -1622,7 +1625,7 @@ class MainViewModel(
             id = existingId ?: System.currentTimeMillis().toString(),
             name = memoryName,
             type = type
-        )
+        ).withTypeRules()
 
         _uiState.update { current ->
             current.copy(
@@ -1637,11 +1640,60 @@ class MainViewModel(
         persistNow()
     }
 
+    /**
+     * A simplex channel transmits where it listens; a repeater channel keeps its split. Applied on
+     * save and on re-type so a channel cannot end up with a repeater offset it never asked for.
+     */
+    private fun RadioMemory.withTypeRules(): RadioMemory {
+        return when (type) {
+            MemoryType.SIMPLEX -> copy(txFrequency = rxFrequency)
+            MemoryType.REPEATER -> copy()
+            MemoryType.DMR_NODE,
+            MemoryType.ROIP_FAVORITE -> copy()
+        }
+    }
+
+    fun renameMemory(memoryId: String, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            return
+        }
+        _uiState.update { current ->
+            current.copy(
+                memories = current.memories
+                    .map { memory -> if (memory.id == memoryId) memory.copy(name = trimmed) else memory }
+                    .sortedWith(compareBy<RadioMemory> { it.type.ordinal }.thenBy { it.name.lowercase() }),
+                comjot = current.comjot.copy(statusMessage = "Renamed to $trimmed"),
+                lastSyncLabel = "Memory renamed"
+            )
+        }
+        persistNow()
+    }
+
+    fun updateMemoryType(memoryId: String, type: MemoryType) {
+        _uiState.update { current ->
+            current.copy(
+                memories = current.memories
+                    .map { memory ->
+                        if (memory.id == memoryId) {
+                            memory.copy(type = type).withTypeRules()
+                        } else {
+                            memory
+                        }
+                    }
+                    .sortedWith(compareBy<RadioMemory> { it.type.ordinal }.thenBy { it.name.lowercase() }),
+                lastSyncLabel = "Memory type ${type.title}"
+            )
+        }
+        persistNow()
+    }
+
     fun recallMemory(memoryId: String) {
         _uiState.update { current ->
             val memory = current.memories.firstOrNull { it.id == memoryId } ?: return@update current
             val loadedMode = when (memory.type) {
-                MemoryType.REPEATER -> ComjotMode.FM
+                MemoryType.REPEATER,
+                MemoryType.SIMPLEX -> ComjotMode.FM
                 MemoryType.DMR_NODE -> ComjotMode.DMR
                 MemoryType.ROIP_FAVORITE -> ComjotMode.ROIP
             }
@@ -2311,7 +2363,8 @@ class MainViewModel(
         val profile = comjot.profile
         val provider = selectedRoipProvider()
         val memoryMode = when (type) {
-            MemoryType.REPEATER -> ComjotMode.FM
+            MemoryType.REPEATER,
+            MemoryType.SIMPLEX -> ComjotMode.FM
             MemoryType.DMR_NODE -> ComjotMode.DMR
             MemoryType.ROIP_FAVORITE -> ComjotMode.ROIP
         }
@@ -2692,6 +2745,56 @@ class MainViewModel(
         }
     }
 
+    /**
+     * Decoder self-test: renders a known message through the same encoder the transmitter uses, runs
+     * it through a fresh decoder, and reports what came back. Lets the operator confirm the CW path
+     * without a second radio or knowing Morse.
+     */
+    fun runCwSelfTest() {
+        val state = _cwState.value
+        if (state.sending || state.decoding) {
+            _cwState.update { it.copy(statusMessage = "Stop sending and decoding before the self-test") }
+            return
+        }
+        val settings = state.settings()
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.Default) {
+                runCatching { cwSelfTest(settings) }
+            }
+            outcome.onSuccess { summary ->
+                _cwState.update { it.copy(statusMessage = summary) }
+            }.onFailure { error ->
+                _cwState.update { it.copy(errorMessage = "CW self-test failed: ${error.message}") }
+            }
+        }
+    }
+
+    private fun cwSelfTest(settings: CwSettings): String {
+        val message = "CQ TEST 73"
+        val pcm = MorseCodec.encode(message, settings)
+        val decoded = StringBuilder()
+        val decoder = CwDecoder(onText = { chunk -> decoded.append(chunk) })
+        var offset = 0
+        while (offset < pcm.size) {
+            val end = minOf(offset + 160, pcm.size)
+            decoder.feed(pcm.copyOfRange(offset, end))
+            offset = end
+        }
+        // Trailing silence flushes the last character out of the decoder.
+        val silence = ShortArray(MorseCodec.msToSamples(2_500.0))
+        var pad = 0
+        while (pad < silence.size) {
+            val end = minOf(pad + 160, silence.size)
+            decoder.feed(silence.copyOfRange(pad, end))
+            pad = end
+        }
+        val text = decoded.toString().replace(Regex("\\s+"), " ").trim()
+        val compact = text.replace(" ", "")
+        val ok = compact.contains("CQTES") || compact.contains("CQTEST") || compact.contains("TEST")
+        val verdict = if (ok) "Self-test OK" else "Self-test CHECK"
+        return "$verdict: sent \"$message\", decoded \"$text\" (${settings.wpm} WPM, ${settings.toneHz} Hz)"
+    }
+
     private fun stopCwDecodeInternal() {
         cwDecodeActive = false
         runCatching { comjotController.stopHotspotReceiveAudio() }
@@ -3012,7 +3115,7 @@ class MainViewModel(
             powerSave = false,
             volume = parseBoundedInt(volume, "Radio volume", 1, 9),
             micGain = parseBoundedInt(micGain, "Mic gain", 0, 5),
-            monitorOpen = scanner,
+            monitorOpen = false,
             repeaterDecoupling = repeaterDecoupling
         )
     }

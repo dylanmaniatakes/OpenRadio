@@ -222,7 +222,8 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
                                     onStopSend = { viewModel.stopCwTransmit(context) },
                                     onStartDecode = { viewModel.startCwDecode(context) },
                                     onStopDecode = viewModel::stopCwDecode,
-                                    onClearDecoded = viewModel::clearCwDecoded
+                                    onClearDecoded = viewModel::clearCwDecoded,
+                                    onSelfTest = viewModel::runCwSelfTest
                                 )
                             }
                         } else if (settingsOpen) {
@@ -247,7 +248,9 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
                                     state = state,
                                     onSaveMemory = viewModel::saveCurrentMemory,
                                     onRecallMemory = viewModel::recallMemory,
-                                    onDeleteMemory = viewModel::deleteMemory
+                                    onDeleteMemory = viewModel::deleteMemory,
+                                    onRenameMemory = viewModel::renameMemory,
+                                    onUpdateMemoryType = viewModel::updateMemoryType
                                 )
                             }
                         }
@@ -3482,9 +3485,14 @@ private fun MemoryPanel(
     state: AppUiState,
     onSaveMemory: (String, MemoryType) -> Unit,
     onRecallMemory: (String) -> Unit,
-    onDeleteMemory: (String) -> Unit
+    onDeleteMemory: (String) -> Unit,
+    onRenameMemory: (String, String) -> Unit,
+    onUpdateMemoryType: (String, MemoryType) -> Unit
 ) {
     var memoryName by remember { mutableStateOf("") }
+    var editingMemoryId by remember { mutableStateOf<String?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editType by remember { mutableStateOf(MemoryType.REPEATER) }
     var selectedType by remember(state.comjot.profile.mode) {
         mutableStateOf(defaultMemoryType(state.comjot.profile.mode))
     }
@@ -3558,13 +3566,87 @@ private fun MemoryPanel(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 sortedMemories.forEach { memory ->
-                    MemoryRow(
-                        memory = memory,
-                        onRecall = { onRecallMemory(memory.id) },
-                        onDelete = { onDeleteMemory(memory.id) }
-                    )
+                    if (editingMemoryId == memory.id) {
+                        MemoryEditor(
+                            name = editName,
+                            type = editType,
+                            onNameChange = { editName = it },
+                            onTypeChange = { editType = it },
+                            onSave = {
+                                onRenameMemory(memory.id, editName)
+                                if (editType != memory.type) {
+                                    onUpdateMemoryType(memory.id, editType)
+                                }
+                                editingMemoryId = null
+                            },
+                            onCancel = { editingMemoryId = null }
+                        )
+                    } else {
+                        MemoryRow(
+                            memory = memory,
+                            onRecall = { onRecallMemory(memory.id) },
+                            onRename = {
+                                editingMemoryId = memory.id
+                                editName = memory.name
+                                editType = memory.type
+                            },
+                            onDelete = { onDeleteMemory(memory.id) }
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MemoryEditor(
+    name: String,
+    type: MemoryType,
+    onNameChange: (String) -> Unit,
+    onTypeChange: (MemoryType) -> Unit,
+    onSave: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(10.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(10.dp)
+            )
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(text = "Edit memory", style = MaterialTheme.typography.titleSmall)
+        LabeledInput(
+            label = "Name",
+            value = name,
+            onValueChange = onNameChange
+        )
+        SelectorRow(
+            label = "Type",
+            options = MemoryType.entries,
+            selected = type,
+            title = { it.title },
+            onSelected = onTypeChange
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RadioMenuButton(
+                text = "SAVE",
+                modifier = Modifier.weight(1f),
+                onClick = onSave
+            )
+            RadioMenuButton(
+                text = "CANCEL",
+                modifier = Modifier.weight(1f),
+                onClick = onCancel
+            )
         }
     }
 }
@@ -3573,6 +3655,7 @@ private fun MemoryPanel(
 private fun MemoryRow(
     memory: RadioMemory,
     onRecall: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
     Row(
@@ -3608,6 +3691,11 @@ private fun MemoryRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
+        RadioMenuButton(
+            text = "EDIT",
+            modifier = Modifier.width(64.dp),
+            onClick = onRename
+        )
         RadioMenuButton(
             text = "CALL",
             modifier = Modifier.width(62.dp),
@@ -4607,6 +4695,7 @@ private fun defaultMemoryType(mode: ComjotMode): MemoryType {
 private fun RadioMemory.subtitle(): String {
     return when (type) {
         MemoryType.REPEATER -> "${rxFrequency} -> ${txFrequency} MHz  ${bandwidth.title}  ${rfPower.title}"
+        MemoryType.SIMPLEX -> "${rxFrequency} MHz simplex  ${bandwidth.title}  ${rfPower.title}"
         MemoryType.DMR_NODE -> "${rxFrequency} MHz  TG $talkgroup  CC $colorCode  TS $timeSlot"
         MemoryType.ROIP_FAVORITE -> listOfNotNull(providerTitle, providerTarget, providerHost)
             .filter { it.isNotBlank() }

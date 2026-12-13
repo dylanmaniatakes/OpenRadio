@@ -54,7 +54,8 @@ fun CwPanel(
     onStopSend: () -> Unit,
     onStartDecode: () -> Unit,
     onStopDecode: () -> Unit,
-    onClearDecoded: () -> Unit
+    onClearDecoded: () -> Unit,
+    onSelfTest: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         CwCard(title = "KEYER") {
@@ -196,6 +197,9 @@ fun CwPanel(
                 }
                 OutlinedButton(onClick = onClearDecoded, modifier = Modifier.width(104.dp)) {
                     Text("CLEAR")
+                }
+                OutlinedButton(onClick = onSelfTest, modifier = Modifier.width(104.dp)) {
+                    Text("TEST")
                 }
             }
 

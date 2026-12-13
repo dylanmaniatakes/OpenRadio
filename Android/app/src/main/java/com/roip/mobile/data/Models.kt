@@ -148,6 +148,7 @@ enum class ComjotToneMode(
 
 enum class MemoryType(val title: String) {
     REPEATER("Repeater"),
+    SIMPLEX("Simplex"),
     DMR_NODE("DMR Node"),
     ROIP_FAVORITE("ROIP")
 }
