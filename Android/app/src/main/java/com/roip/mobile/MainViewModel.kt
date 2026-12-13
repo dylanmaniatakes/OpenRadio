@@ -111,6 +111,7 @@ class MainViewModel(
     private var liveProfileJob: Job? = null
     private var autoProgramJob: Job? = null
     private var gridJob: Job? = null
+    private var dmrIdentityJob: Job? = null
     private var rfBridgeWatchdogJob: Job? = null
     private var rfAudioWorker: Job? = null
     private var networkAudioWorker: Job? = null
@@ -305,6 +306,7 @@ class MainViewModel(
             // rather than waiting for an edit. ROIP modes fall out inside scheduleAutoProgram.
             scheduleAutoProgram(applicationContext, null)
         }
+        refreshDmrIdentity()
     }
 
     /**
@@ -549,7 +551,11 @@ class MainViewModel(
                 requestedProfile
             }
             val txEnabled = updatedProfile.mode.isTxEnabled(current.comjot.developerMode)
+            // Any hand edit means the channel no longer matches the stored memory.
+            val stillMatchesMemory = field == ComjotField.VOLUME || field == ComjotField.MIC_GAIN ||
+                field == ComjotField.SQUELCH
             current.copy(
+                selectedMemoryId = if (stillMatchesMemory) current.selectedMemoryId else null,
                 comjot = current.comjot.copy(
                     profile = updatedProfile,
                     isProgrammed = false,
@@ -566,6 +572,9 @@ class MainViewModel(
             appContext?.let { context -> applyLiveAnalogProfile(context) }
         } else {
             scheduleAutoProgram(appContext, field)
+        }
+        if (field == ComjotField.MODE || field == ComjotField.LOCAL_ID) {
+            refreshDmrIdentity()
         }
         persistNow()
     }
@@ -880,31 +889,36 @@ class MainViewModel(
         }
         val profile = snapshot.comjot.profile
         if (field == ComjotField.VOLUME || field == ComjotField.MIC_GAIN) {
-            val baudRate = profile.baudRate.toIntOrNull()?.takeIf { it > 0 } ?: return
-            val packet = if (field == ComjotField.VOLUME) {
-                ComjotPacket.setVolume(profile.volume.toIntOrNull() ?: 6)
-            } else {
-                ComjotPacket.setMicGain(profile.micGain.toIntOrNull() ?: 1)
-            }
-            autoProgramJob?.cancel()
-            autoProgramJob = viewModelScope.launch {
-                delay(AUTO_PROGRAM_DEBOUNCE_MS)
-                val result = withContext(Dispatchers.IO) {
-                    comjotController.sendRawPacket(context.applicationContext, packet, baudRate)
+            // Live trims normally go out as their own packet, but a channel that is not programmed
+            // yet needs the full profile: the module ignores a lone volume/mic packet until it is
+            // tuned and running.
+            if (snapshot.comjot.isProgrammed) {
+                val baudRate = profile.baudRate.toIntOrNull()?.takeIf { it > 0 } ?: return
+                val packet = if (field == ComjotField.VOLUME) {
+                    ComjotPacket.setVolume(profile.volume.toIntOrNull() ?: 6)
+                } else {
+                    ComjotPacket.setMicGain(profile.micGain.toIntOrNull() ?: 1)
                 }
-                _uiState.update { state ->
-                    state.copy(
-                        comjot = state.comjot.copy(
-                            statusMessage = if (result is ComjotWriteResult.Sent) {
-                                "${field.name.lowercase().replace('_', ' ')} applied"
-                            } else {
-                                state.comjot.statusMessage
-                            }
+                autoProgramJob?.cancel()
+                autoProgramJob = viewModelScope.launch {
+                    delay(AUTO_PROGRAM_DEBOUNCE_MS)
+                    val result = withContext(Dispatchers.IO) {
+                        comjotController.sendRawPacket(context.applicationContext, packet, baudRate)
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            comjot = state.comjot.copy(
+                                statusMessage = if (result is ComjotWriteResult.Sent) {
+                                    "${field.name.lowercase().replace('_', ' ')} applied"
+                                } else {
+                                    state.comjot.statusMessage
+                                }
+                            )
                         )
-                    )
+                    }
                 }
+                return
             }
-            return
         }
         autoProgramJob?.cancel()
         autoProgramJob = viewModelScope.launch {
@@ -1751,6 +1765,7 @@ class MainViewModel(
             )
         }
         persistNow()
+        scheduleAutoProgram(appContext, null)
     }
 
     fun deleteMemory(memoryId: String) {
@@ -2418,6 +2433,57 @@ class MainViewModel(
     private fun detectRadioHardwareAvailable(): Boolean {
         return RADIO_HARDWARE_PATHS.any { path ->
             File(path).exists()
+        }
+    }
+
+    /**
+     * Resolves the configured DMR ID to a callsign through RadioID, so the DMR face can show who the
+     * radio is instead of a bare number. Cached in state; silently does nothing offline.
+     */
+    fun refreshDmrIdentity() {
+        val profile = _uiState.value.comjot.profile
+        if (profile.mode != ComjotMode.DMR) {
+            if (_uiState.value.dmrIdentity.isNotEmpty()) {
+                _uiState.update { it.copy(dmrIdentity = "") }
+            }
+            return
+        }
+        val id = profile.localId.trim().toIntOrNull() ?: return
+        val cached = _uiState.value.dmrIdentity
+        if (cached.startsWith("ID $id ")) {
+            return
+        }
+        dmrIdentityJob?.cancel()
+        dmrIdentityJob = viewModelScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching { fetchRadioIdCallsign(id) }.getOrNull()
+            }
+            val label = if (resolved.isNullOrBlank()) "ID $id" else "ID $id · ${resolved.uppercase()}"
+            _uiState.update { it.copy(dmrIdentity = label) }
+        }
+    }
+
+    private fun fetchRadioIdCallsign(dmrId: Int): String? {
+        val url = java.net.URL("https://radioid.net/api/dmr/user/?id=$dmrId")
+        val connection = (url.openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 6_000
+            readTimeout = 6_000
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            if (connection.responseCode !in 200..299) {
+                return null
+            }
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val results = JSONObject(body).optJSONArray("results") ?: return null
+            if (results.length() == 0) {
+                null
+            } else {
+                results.getJSONObject(0).optString("callsign").takeIf { it.isNotBlank() }
+            }
+        } finally {
+            connection.disconnect()
         }
     }
 

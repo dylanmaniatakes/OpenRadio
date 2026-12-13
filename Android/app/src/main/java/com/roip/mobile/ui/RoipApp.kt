@@ -1167,6 +1167,65 @@ private fun CompactRfFace(
                     text = comjot.statusMessage.ifBlank { "Ready" },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (profile.mode == ComjotMode.DMR) {
+                    RadioCard(radius = 14, padding = 10) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("TALKGROUP", style = RadioLabelStyle, color = RadioLabelColor)
+                                Text(
+                                    text = "TG ${profile.talkgroup}",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("RADIO", style = RadioLabelStyle, color = RadioLabelColor)
+                                Text(
+                                    text = state.dmrIdentity.ifBlank { "ID ${profile.localId}" },
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else if (profile.mode == ComjotMode.ROIP) {
+                    RadioCard(radius = 14, padding = 10) {
+                        val session = state.activeSession
+                        Text("NETWORK", style = RadioLabelStyle, color = RadioLabelColor)
+                        Text(
+                            text = session?.let { "${it.providerName} · ${it.target}" }
+                                ?: (provider?.let { "${it.type.title} · ${it.target.ifBlank { "no target" }}" }
+                                    ?: "No provider selected"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val caller = state.callerLookup
+                        if (caller != null) {
+                            Text(
+                                text = "LAST: ${caller.callsign}${caller.name?.let { " · $it" } ?: ""}",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
         if (frequencyEntryOpen) {

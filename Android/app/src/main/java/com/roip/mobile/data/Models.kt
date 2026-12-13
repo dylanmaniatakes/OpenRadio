@@ -615,6 +615,7 @@ data class AppUiState(
     val selectedRoipProviderId: String? = null,
     val radioHardwareAvailable: Boolean = true,
     val gridSquare: String = "",
+    val dmrIdentity: String = "",
     val gridSource: String = "",
     val comjot: ComjotUiState = ComjotUiState(),
     val activeSession: SessionSnapshot? = null,
