@@ -417,7 +417,7 @@ data class ComjotProfile(
         } else {
             COMJOT_DCS_CODES
         }
-        return currentCode.takeIf { it in availableCodes } ?: defaultCode
+        return currentCode.takeIf { it in availableCodes && it != NO_TONE_CODE } ?: defaultCode
     }
 }
 
@@ -448,8 +448,10 @@ data class RadioMemory(
     val providerHost: String? = null
 )
 
+const val NO_TONE_CODE = "None"
+
 val COMJOT_CTCSS_CODES = listOf(
-    "None",
+    NO_TONE_CODE,
     "67.0",
     "69.3",
     "71.9",
@@ -611,6 +613,8 @@ data class AppUiState(
     val roipOperationMode: RoipOperationMode = RoipOperationMode.DIRECT,
     val selectedRoipProviderId: String? = null,
     val radioHardwareAvailable: Boolean = true,
+    val gridSquare: String = "",
+    val gridSource: String = "",
     val comjot: ComjotUiState = ComjotUiState(),
     val activeSession: SessionSnapshot? = null,
     val callerLookup: CallerLookup? = null,

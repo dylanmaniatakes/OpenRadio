@@ -72,6 +72,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -105,6 +106,8 @@ class MainViewModel(
     private var hotspotNetworkReleaseJob: Job? = null
     private var persistJob: Job? = null
     private var liveProfileJob: Job? = null
+    private var autoProgramJob: Job? = null
+    private var gridJob: Job? = null
     private var rfBridgeWatchdogJob: Job? = null
     private var rfAudioWorker: Job? = null
     private var networkAudioWorker: Job? = null
@@ -147,7 +150,8 @@ class MainViewModel(
         val savedVolume = prefs.getString(KEY_VOLUME, null)
         val shouldMigrateRadioVolumeDefault = !prefs.getBoolean(KEY_RADIO_VOLUME_DEFAULT_MIGRATED, false)
         val savedMicGain = prefs.getString(KEY_MIC_GAIN, null)
-        val shouldMigrateMicGainDefault = !prefs.getBoolean(KEY_MIC_GAIN_DEFAULT_MIGRATED, false)
+        val shouldMigrateMicGainDefault = !prefs.getBoolean(KEY_MIC_GAIN_DEFAULT_MIGRATED, false) ||
+            !prefs.getBoolean(KEY_MIC_GAIN_BOOST_MIGRATED, false)
         val savedHotspotSoftware = prefs.getString(KEY_HOTSPOT_SOFTWARE, null)
         val savedHotspotPackageId = prefs.getString(KEY_HOTSPOT_PACKAGE_ID, null)
         val savedHotspotSlotFlags = prefs.getString(KEY_HOTSPOT_SLOT_FLAGS, null)
@@ -258,6 +262,7 @@ class MainViewModel(
                 editor
                     .putString(KEY_MIC_GAIN, loadedMicGain)
                     .putBoolean(KEY_MIC_GAIN_DEFAULT_MIGRATED, true)
+                    .putBoolean(KEY_MIC_GAIN_BOOST_MIGRATED, true)
             }
             if (shouldMigrateHotspotSoftwareIdDefault) {
                 val softwareId = if (savedHotspotSoftware.shouldUseDefaultHotspotSoftwareId()) {
@@ -290,6 +295,78 @@ class MainViewModel(
                     .putBoolean(KEY_HOTSPOT_SLOT_FLAGS_DEFAULT_MIGRATED, true)
             }
             editor.apply()
+        }
+        startGridRefresh(applicationContext)
+    }
+
+    /**
+     * Keeps a Maidenhead grid square for the current position — used for the operating panel readout
+     * and for anything that wants a station locator without the operator typing it.
+     */
+    private fun startGridRefresh(context: Context) {
+        gridJob?.cancel()
+        gridJob = viewModelScope.launch {
+            while (isActive) {
+                runCatching { refreshGridOnce(context) }
+                delay(GRID_REFRESH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun refreshGridOnce(context: Context) {
+        if (!context.hasLocationPermission()) {
+            Log.i(TAG, "Grid refresh skipped: no location permission")
+            return
+        }
+        val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        // Cached fix first: a GPS-only wait would leave the readout blank indoors for minutes.
+        val cached = locationManager.getProviders(true)
+            .mapNotNull { provider -> runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull() }
+            .maxByOrNull { it.time }
+        Log.i(TAG, "Grid refresh: providers=${locationManager.getProviders(true)} cached=$cached")
+        if (cached != null) {
+            applyGridSquare(cached)
+        }
+        val fresh = withTimeoutOrNull(GRID_FIX_TIMEOUT_MS) {
+            runCatching { context.bestDeviceLocation() }.getOrNull()
+        }
+        Log.i(TAG, "Grid refresh: fresh=$fresh")
+        if (fresh != null) {
+            applyGridSquare(fresh)
+        }
+    }
+
+    private fun applyGridSquare(location: Location) {
+        val grid = maidenheadGrid(location.latitude, location.longitude)
+        _uiState.update { current ->
+            if (current.gridSquare == grid) {
+                current
+            } else {
+                current.copy(gridSquare = grid, gridSource = location.provider ?: "gps")
+            }
+        }
+    }
+
+    fun refreshGridSquare(context: Context) {
+        viewModelScope.launch { runCatching { refreshGridOnce(context) } }
+    }
+
+    private fun maidenheadGrid(latitude: Double, longitude: Double): String {
+        val lon = (longitude + 180.0).coerceIn(0.0, 359.9999)
+        val lat = (latitude + 90.0).coerceIn(0.0, 179.9999)
+        val fieldLon = (lon / 20).toInt()
+        val fieldLat = (lat / 10).toInt()
+        val squareLon = ((lon % 20) / 2).toInt()
+        val squareLat = (lat % 10).toInt()
+        val subLon = (((lon % 20) % 2) * 12).toInt()
+        val subLat = ((lat % 1.0) * 24).toInt()
+        return buildString {
+            append('A' + fieldLon)
+            append('A' + fieldLat)
+            append(squareLon)
+            append(squareLat)
+            append('a' + subLon.coerceIn(0, 23))
+            append('a' + subLat.coerceIn(0, 23))
         }
     }
 
@@ -479,6 +556,8 @@ class MainViewModel(
         }
         if (field == ComjotField.SQUELCH) {
             appContext?.let { context -> applyLiveAnalogProfile(context) }
+        } else {
+            scheduleAutoProgram(appContext)
         }
         persistNow()
     }
@@ -707,34 +786,7 @@ class MainViewModel(
 
         viewModelScope.launch {
             runCatching {
-                val baudRate = profile.baudRate.toIntOrNull()?.takeIf { it > 0 }
-                    ?: throw IllegalArgumentException("CJ-1 baud rate must be a positive number")
-                withContext(Dispatchers.IO) {
-                    when (profile.mode) {
-                        ComjotMode.DMR -> comjotController.programDigital(
-                            context = context.applicationContext,
-                            profile = profile.toDigitalProfile(),
-                            baudRate = baudRate
-                        )
-
-                        ComjotMode.FM -> comjotController.programAnalog(
-                            context = context.applicationContext,
-                            profile = profile.toAnalogProfile(scanner = false, developerSdr = false),
-                            baudRate = baudRate
-                        )
-
-                        ComjotMode.ROIP -> throw IllegalStateException("Select a ROIP provider and connect instead of programming the CJ-1")
-
-                        ComjotMode.SCANNER -> comjotController.programAnalog(
-                            context = context.applicationContext,
-                            profile = profile.toAnalogProfile(
-                                scanner = !developerMode,
-                                developerSdr = developerMode
-                            ),
-                            baudRate = baudRate
-                        )
-                    }
-                }
+                sendComjotProfile(context.applicationContext)
             }.onSuccess { result ->
                 applyComjotResult(
                     result = result,
@@ -751,6 +803,102 @@ class MainViewModel(
                         ),
                         errorMessage = error.message ?: "CJ-1 profile validation failed"
                     )
+                }
+            }
+        }
+    }
+
+    /**
+     * Sends whatever the current profile is, for the active mode. Shared by the Program button and
+     * the auto-program path so the two can never drift apart.
+     */
+    private suspend fun sendComjotProfile(context: Context): ComjotWriteResult {
+        val snapshot = _uiState.value
+        val profile = snapshot.comjot.profile
+        val developerMode = snapshot.comjot.developerMode
+        val baudRate = profile.baudRate.toIntOrNull()?.takeIf { it > 0 }
+            ?: throw IllegalArgumentException("CJ-1 baud rate must be a positive number")
+        return withContext(Dispatchers.IO) {
+            when (profile.mode) {
+                ComjotMode.DMR -> comjotController.programDigital(
+                    context = context.applicationContext,
+                    profile = profile.toDigitalProfile(),
+                    baudRate = baudRate
+                )
+
+                ComjotMode.FM -> comjotController.programAnalog(
+                    context = context.applicationContext,
+                    profile = profile.toAnalogProfile(scanner = false, developerSdr = false),
+                    baudRate = baudRate
+                )
+
+                ComjotMode.SCANNER -> comjotController.programAnalog(
+                    context = context.applicationContext,
+                    profile = profile.toAnalogProfile(
+                        scanner = !developerMode,
+                        developerSdr = developerMode
+                    ),
+                    baudRate = baudRate
+                )
+
+                ComjotMode.ROIP ->
+                    throw IllegalStateException("Select a ROIP provider and connect instead of programming the CJ-1")
+            }
+        }
+    }
+
+    /**
+     * Any profile edit re-sends the channel after a short pause, so the radio follows the UI without
+     * a Program press. Debounced because a frequency field fires once per keystroke, and quiet when
+     * the value is still half-typed.
+     */
+    private fun scheduleAutoProgram(context: Context?) {
+        if (context == null) {
+            return
+        }
+        val snapshot = _uiState.value
+        if (!snapshot.radioHardwareAvailable) {
+            return
+        }
+        if (snapshot.comjot.profile.mode == ComjotMode.ROIP) {
+            return
+        }
+        autoProgramJob?.cancel()
+        autoProgramJob = viewModelScope.launch {
+            delay(AUTO_PROGRAM_DEBOUNCE_MS)
+            val latest = _uiState.value
+            val profile = latest.comjot.profile
+            if (profile.mode == ComjotMode.ROIP || !latest.radioHardwareAvailable) {
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(
+                    comjot = state.comjot.copy(
+                        isBusy = true,
+                        statusMessage = "Applying ${profile.mode.titleFor(state.comjot.developerMode)} settings"
+                    )
+                )
+            }
+            try {
+                val result = sendComjotProfile(context)
+                _uiState.update { state ->
+                    state.copy(
+                        comjot = state.comjot.copy(
+                            isBusy = false,
+                            isProgrammed = result is ComjotWriteResult.Sent,
+                            statusMessage = when (result) {
+                                is ComjotWriteResult.Sent -> "Applied in ${result.elapsedMs} ms"
+                                is ComjotWriteResult.PermissionRequired -> "USB permission needed to program"
+                                is ComjotWriteResult.NoDevice -> "No CJ-1 radio attached"
+                                is ComjotWriteResult.Failed -> result.message
+                            }
+                        )
+                    )
+                }
+            } catch (error: IllegalArgumentException) {
+                // Half-typed frequency or out-of-range value: wait for the next keystroke.
+                _uiState.update { state ->
+                    state.copy(comjot = state.comjot.copy(isBusy = false, isProgrammed = false))
                 }
             }
         }
@@ -3073,6 +3221,9 @@ class MainViewModel(
     private companion object {
         private const val TAG = "OpenRadioVm"
         private const val RF_BRIDGE_WATCHDOG_MS = 5_000L
+        private const val AUTO_PROGRAM_DEBOUNCE_MS = 700L
+        private const val GRID_REFRESH_INTERVAL_MS = 300_000L
+        private const val GRID_FIX_TIMEOUT_MS = 8_000L
         private const val LIVE_PROFILE_DEBOUNCE_MS = 350L
         private const val SQUELCH_MIN = 0
         private const val SQUELCH_MAX = 9
@@ -3102,8 +3253,11 @@ class MainViewModel(
         private const val KEY_RADIO_VOLUME_DEFAULT_MIGRATED = "comjot.volume_default_migrated_v2"
         private const val KEY_MIC_GAIN = "comjot.mic_gain"
         private const val KEY_MIC_GAIN_DEFAULT_MIGRATED = "comjot.mic_gain_default_migrated_v3"
-        private const val DEFAULT_MIC_GAIN = "3"
-        private val LEGACY_MIC_GAIN_DEFAULTS = setOf("0", "2")
+        private const val KEY_MIC_GAIN_BOOST_MIGRATED = "comjot.mic_gain_boost_migrated_v4"
+        // Module mic gain 0-5 is roughly 0..+20 dB, so the old default of 3 was about +12 dB into an
+        // already hot DSP limiter. Start at +4 dB and let the operator raise it from the panel.
+        private const val DEFAULT_MIC_GAIN = "1"
+        private val LEGACY_MIC_GAIN_DEFAULTS = setOf("0", "2", "3")
         private const val KEY_REPEATER_DECOUPLING = "comjot.repeater_decoupling"
         private const val KEY_BAUD_RATE = "comjot.baud_rate"
 

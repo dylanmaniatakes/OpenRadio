@@ -1691,12 +1691,15 @@ private fun DmrMetric(
 }
 
 @Composable
-private fun SquelchStepper(
+private fun LevelStepper(
+    label: String,
     value: String,
+    min: Int,
+    max: Int,
     onChange: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val current = value.toIntOrNull() ?: 5
+    val current = value.toIntOrNull() ?: min
     Column(
         modifier = modifier
             .background(
@@ -1707,7 +1710,7 @@ private fun SquelchStepper(
         verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         Text(
-            text = "SQL",
+            text = label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1
@@ -1716,10 +1719,10 @@ private fun SquelchStepper(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            SquelchKey(
+            LevelKey(
                 label = "–",
-                enabled = current > 0,
-                onClick = { onChange((current - 1).coerceAtLeast(0)) }
+                enabled = current > min,
+                onClick = { onChange((current - 1).coerceAtLeast(min)) }
             )
             Text(
                 text = current.toString(),
@@ -1729,17 +1732,17 @@ private fun SquelchStepper(
                 modifier = Modifier.widthIn(min = 12.dp),
                 textAlign = TextAlign.Center
             )
-            SquelchKey(
+            LevelKey(
                 label = "+",
-                enabled = current < 9,
-                onClick = { onChange((current + 1).coerceAtMost(9)) }
+                enabled = current < max,
+                onClick = { onChange((current + 1).coerceAtMost(max)) }
             )
         }
     }
 }
 
 @Composable
-private fun SquelchKey(
+private fun LevelKey(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit
@@ -1924,8 +1927,11 @@ private fun CompactRfStatusRail(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            SquelchStepper(
+            LevelStepper(
+                label = "SQL",
                 value = profile.squelch,
+                min = 0,
+                max = 9,
                 onChange = { level -> onFieldChanged(ComjotField.SQUELCH, level.toString()) },
                 modifier = Modifier.weight(1.1f)
             )
@@ -1934,15 +1940,18 @@ private fun CompactRfStatusRail(
                 value = profile.volume.ifBlank { "-" },
                 modifier = Modifier.weight(0.6f)
             )
-            MiniMetric(
+            LevelStepper(
                 label = "MIC",
-                value = profile.micGain.ifBlank { "-" },
-                modifier = Modifier.weight(0.6f)
+                value = profile.micGain,
+                min = 0,
+                max = 5,
+                onChange = { gain -> onFieldChanged(ComjotField.MIC_GAIN, gain.toString()) },
+                modifier = Modifier.weight(1.1f)
             )
             MiniMetric(
-                label = "CORE",
-                value = if (state.radioHardwareAvailable) "CJ-1" else "NET",
-                modifier = Modifier.weight(0.8f)
+                label = "GRID",
+                value = state.gridSquare.ifBlank { "--" },
+                modifier = Modifier.weight(0.9f)
             )
         }
         CompactSignalMeter(

@@ -1339,10 +1339,10 @@ class ComjotAudioBridge(
         private const val VOICE_AUDIO_OFFSET = 6
         private const val VOICE_AUDIO_BYTES = 160
         private const val RECEIVE_SCAN_BUFFER_BYTES = VOICE_FRAME_SIZE * 8
-        private const val RX_GAIN = 1.4f
-        private const val RX_SOFT_LIMIT_THRESHOLD = 16_000f
-        private const val RX_SOFT_LIMIT_RATIO = 0.35f
-        private const val RX_SOFT_LIMIT_CEILING = 24_000f
+        private const val RX_GAIN = 1.0f
+        private const val RX_SOFT_LIMIT_THRESHOLD = 26_000f
+        private const val RX_SOFT_LIMIT_RATIO = 0.6f
+        private const val RX_SOFT_LIMIT_CEILING = 32_000f
         private const val LOG_FRAME_INTERVAL = 250L
         private const val RAW_LOG_INTERVAL = 500L
         private const val MIC_LOG_INTERVAL = 100L
@@ -1351,9 +1351,12 @@ class ComjotAudioBridge(
         private const val TX_SOURCE_MIN_PEAK = 64
         private const val TX_HIGH_PASS_COEFFICIENT = 0.995f
         private const val TX_OUTPUT_GAIN = 1.0f
-        private const val TX_SOFT_LIMIT_THRESHOLD = 5_200f
-        private const val TX_SOFT_LIMIT_RATIO = 0.25f
-        private const val TX_SOFT_LIMIT_CEILING = 9_000f
+        // Mic samples routinely peak past 12k; the old 5.2k knee squashed ordinary speech into
+        // distortion. This only catches genuine clipping, leaving level control to the module's own
+        // mic gain (0-5 ≈ 0..+20 dB), which the operator can see on the operating panel.
+        private const val TX_SOFT_LIMIT_THRESHOLD = 12_000f
+        private const val TX_SOFT_LIMIT_RATIO = 0.5f
+        private const val TX_SOFT_LIMIT_CEILING = 22_000f
 
         private data class AudioSourceCandidate(
             val source: Int,
