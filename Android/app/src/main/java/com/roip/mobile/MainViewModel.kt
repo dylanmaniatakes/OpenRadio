@@ -30,6 +30,7 @@ import com.roip.mobile.data.CallerLookup
 import com.roip.mobile.data.CallsignLookupClient
 import com.roip.mobile.data.ComjotBandwidth
 import com.roip.mobile.data.ComjotField
+import com.roip.mobile.data.AprsUiState
 import com.roip.mobile.data.ComjotMode
 import com.roip.mobile.data.ComjotProfile
 import com.roip.mobile.data.ComjotRfPower
@@ -84,6 +85,11 @@ import java.net.URLDecoder
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlinx.coroutines.suspendCancellableCoroutine
+import com.roip.mobile.radio.aprs.AprsController
+import com.roip.mobile.radio.aprs.AprsPacket
+import com.roip.mobile.radio.aprs.AprsTransmitResult
+import com.roip.mobile.radio.aprs.AfskDemodulator
+import kotlinx.coroutines.awaitCancellation
 
 class MainViewModel(
     private val backendClient: BackendClient = BackendClient(),
@@ -134,6 +140,12 @@ class MainViewModel(
 
     private val _cwState = MutableStateFlow(CwUiState())
     val cwState: StateFlow<CwUiState> = _cwState.asStateFlow()
+
+    private val _aprsState = MutableStateFlow(AprsUiState())
+    val aprsState: StateFlow<AprsUiState> = _aprsState.asStateFlow()
+    private val aprsController = AprsController(comjotController)
+    private var aprsListenJob: Job? = null
+    private val aprsDemodulator = AfskDemodulator()
 
     private val cwController = CwController(comjotController)
     private val cwDecoded = StringBuilder()
@@ -352,7 +364,12 @@ class MainViewModel(
             if (current.gridSquare == grid) {
                 current
             } else {
-                current.copy(gridSquare = grid, gridSource = location.provider ?: "gps")
+                current.copy(
+                    gridSquare = grid,
+                    gridSource = location.provider ?: "gps",
+                    gridLatitude = location.latitude,
+                    gridLongitude = location.longitude
+                )
             }
         }
     }
@@ -3571,4 +3588,136 @@ class MainViewModel(
             "/sys/devices/platform/dmr_gpio/dmrptt"
         )
     }
+
+    // ---- APRS (radio only: no igate, no APRS-IS) -------------------------------------------
+
+    private val KEY_APRS_CALLSIGN = "aprs_callsign"
+    private val KEY_APRS_SSID = "aprs_ssid"
+    private val KEY_APRS_COMMENT = "aprs_comment"
+
+    fun updateAprsStation(callsign: String? = null, ssid: Int? = null, comment: String? = null) {
+        val updated = _aprsState.value.copy(
+            callsign = callsign?.uppercase()?.take(6) ?: _aprsState.value.callsign,
+            ssid = (ssid ?: _aprsState.value.ssid).coerceIn(0, 15),
+            comment = comment ?: _aprsState.value.comment
+        )
+        _aprsState.value = updated
+    }
+
+    fun sendAprsBeacon(context: Context) {
+        val current = _uiState.value
+        val aprs = _aprsState.value
+        if (aprs.sending) {
+            return
+        }
+        if (!current.radioHardwareAvailable) {
+            _aprsState.value = aprs.copy(errorMessage = "No CJ-1 audio path - APRS needs the radio")
+            return
+        }
+        if (current.comjot.profile.mode != ComjotMode.FM) {
+            _aprsState.value = aprs.copy(errorMessage = "APRS needs FM: switch to FM and set the channel")
+            return
+        }
+        val callsign = aprs.callsign.trim()
+        if (callsign.isEmpty()) {
+            _aprsState.value = aprs.copy(errorMessage = "Set your callsign first")
+            return
+        }
+        val lat = current.gridLatitude
+        val lon = current.gridLongitude
+        if (lat == null || lon == null) {
+            _aprsState.value = aprs.copy(
+                errorMessage = "No position yet - open the app with location on so the beacon has a fix"
+            )
+            return
+        }
+        val info = AprsPacket.position(lat, lon, comment = aprs.comment)
+        val baud = current.comjot.profile.baudRate.toIntOrNull() ?: 57600
+        _aprsState.value = aprs.copy(sending = true, sendProgress = 0f, errorMessage = null)
+
+        viewModelScope.launch {
+            val result = aprsController.transmit(
+                context = context,
+                baudRate = baud,
+                sourceCallsign = callsign,
+                sourceSsid = aprs.ssid,
+                info = info,
+                onProgress = { progress ->
+                    _aprsState.value = _aprsState.value.copy(sendProgress = progress)
+                }
+            )
+            val message = when (result) {
+                is AprsTransmitResult.Completed -> "Beacon sent: $info"
+                is AprsTransmitResult.Cancelled -> "Beacon cancelled"
+                is AprsTransmitResult.Failed -> null
+            }
+            _aprsState.value = _aprsState.value.copy(
+                sending = false,
+                sendProgress = 0f,
+                statusMessage = message ?: _aprsState.value.statusMessage,
+                errorMessage = (result as? AprsTransmitResult.Failed)?.message,
+                heard = if (message != null) {
+                    listOf("TX ${clockStamp()}  $info") + _aprsState.value.heard
+                } else {
+                    _aprsState.value.heard
+                }.take(40)
+            )
+        }
+    }
+
+    fun startAprsListen(context: Context) {
+        if (aprsListenJob?.isActive == true) {
+            return
+        }
+        val current = _uiState.value
+        if (!current.radioHardwareAvailable) {
+            _aprsState.value = _aprsState.value.copy(errorMessage = "No CJ-1 audio path - nothing to listen on")
+            return
+        }
+        aprsDemodulator.reset()
+        val frames = Channel<ByteArray>(Channel.UNLIMITED)
+        aprsListenJob = viewModelScope.launch(Dispatchers.IO) {
+            val decodeJob = launch(Dispatchers.Default) {
+                for (frame in frames) {
+                    val line = AprsPacket.parseFrame(frame) ?: continue
+                    _aprsState.value = _aprsState.value.copy(
+                        heard = (listOf("RX ${clockStamp()}  $line") + _aprsState.value.heard)
+                            .take(40)
+                    )
+                }
+            }
+            try {
+                comjotController.startHotspotReceiveAudio(onPcm = { pcm ->
+                    val decoded = aprsDemodulator.feedFrames(pcm)
+                    decoded.forEach { frames.trySend(it) }
+                })
+                _aprsState.value = _aprsState.value.copy(listening = true, errorMessage = null)
+                awaitCancellation()
+            } catch (error: Exception) {
+                _aprsState.value = _aprsState.value.copy(
+                    listening = false,
+                    errorMessage = error.message ?: "APRS decode stopped"
+                )
+            } finally {
+                runCatching { comjotController.stopHotspotReceiveAudio() }
+                decodeJob.cancel()
+                frames.close()
+                _aprsState.value = _aprsState.value.copy(listening = false)
+            }
+        }
+    }
+
+    fun stopAprsListen(context: Context) {
+        aprsListenJob?.cancel()
+        aprsListenJob = null
+        _aprsState.value = _aprsState.value.copy(listening = false)
+        runCatching { comjotController.stopHotspotReceiveAudio() }
+    }
+
+    private fun clockStamp(): String {
+        val now = java.util.Calendar.getInstance()
+        return String.format("%02d:%02d:%02d", now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), now.get(java.util.Calendar.SECOND))
+    }
+
+
 }

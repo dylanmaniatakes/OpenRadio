@@ -118,6 +118,7 @@ import kotlin.math.sin
 fun RoipApp(viewModel: MainViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val cwState by viewModel.cwState.collectAsStateWithLifecycle()
+    val aprsState by viewModel.aprsState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val layout = rememberAppLayoutMetrics(state)
     val topSystemPadding = if (layout.compact) 2.dp else 8.dp
@@ -125,11 +126,13 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
     var settingsOpen by remember { mutableStateOf(false) }
     var memoriesOpen by remember { mutableStateOf(false) }
     var cwOpen by remember { mutableStateOf(false) }
+    var aprsOpen by remember { mutableStateOf(false) }
 
     // Back closes the open page instead of leaving the app: on a radio the hardware back key is the
     // only way out of Settings/Memories/CW, and dropping to the launcher mid-QSO is wrong.
-    BackHandler(enabled = settingsOpen || memoriesOpen || cwOpen) {
+    BackHandler(enabled = settingsOpen || memoriesOpen || cwOpen || aprsOpen) {
         when {
+            aprsOpen -> aprsOpen = false
             cwOpen -> cwOpen = false
             settingsOpen -> settingsOpen = false
             memoriesOpen -> memoriesOpen = false
@@ -173,7 +176,7 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
             contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             RadioOsBackdrop(lowPower = layout.lowPowerUi) {
-                if (settingsOpen || memoriesOpen || cwOpen) {
+                if (settingsOpen || memoriesOpen || cwOpen || aprsOpen) {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -202,6 +205,13 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
                                     onBack = { memoriesOpen = false }
                                 )
 
+                                aprsOpen -> PageHeader(
+                                    layout = layout,
+                                    title = "APRS",
+                                    subtitle = modeTitle(state.comjot.profile.mode, state.comjot.developerMode),
+                                    onBack = { aprsOpen = false }
+                                )
+
                                 else -> PageHeader(
                                     layout = layout,
                                     title = "CW / Morse",
@@ -226,7 +236,30 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
                                     onSelfTest = viewModel::runCwSelfTest
                                 )
                             }
-                        } else if (settingsOpen) {
+                        }
+                        if (aprsOpen) {
+                            item {
+                                AprsPanel(
+                                    state = aprsState,
+                                    gridSquare = state.gridSquare,
+                                    hasFix = state.gridLatitude != null && state.gridLongitude != null,
+                                    modeLabel = modeTitle(state.comjot.profile.mode, state.comjot.developerMode),
+                                    onStationChanged = { callsign, ssid, comment ->
+                                        viewModel.updateAprsStation(callsign, ssid, comment)
+                                    },
+                                    onSendBeacon = { viewModel.sendAprsBeacon(context) },
+                                    onToggleListen = {
+                                        if (aprsState.listening) {
+                                            viewModel.stopAprsListen(context)
+                                        } else {
+                                            viewModel.startAprsListen(context)
+                                        }
+                                    },
+                                    onBack = { aprsOpen = false }
+                                )
+                            }
+                        }
+                        if (settingsOpen) {
                             item {
                                 SettingsPanel(
                                     state = state,
@@ -242,7 +275,7 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
                                     onVersionTapped = viewModel::onVersionTapped
                                 )
                             }
-                        } else {
+                        } else if (memoriesOpen) {
                             item {
                                 MemoryPanel(
                                     state = state,
@@ -284,7 +317,14 @@ fun RoipApp(viewModel: MainViewModel = viewModel()) {
                             onCwClicked = {
                                 settingsOpen = false
                                 memoriesOpen = false
+                                aprsOpen = false
                                 cwOpen = true
+                            },
+                            onAprsClicked = {
+                                settingsOpen = false
+                                memoriesOpen = false
+                                cwOpen = false
+                                aprsOpen = true
                             },
                             onSettingsClicked = {
                                 memoriesOpen = false
@@ -516,6 +556,7 @@ private fun OperatorHeader(
     onSaveMemory: (String, MemoryType) -> Unit,
     onMemoryClicked: () -> Unit,
     onCwClicked: () -> Unit,
+    onAprsClicked: () -> Unit,
     onSettingsClicked: () -> Unit
 ) {
     var modeMenuOpen by remember { mutableStateOf(false) }
@@ -598,6 +639,12 @@ private fun OperatorHeader(
                     )
                 }
             }
+            RadioTopButton(
+                text = "APRS",
+                height = layout.buttonHeight,
+                modifier = Modifier.width(if (layout.compact) 52.dp else 60.dp),
+                onClick = onAprsClicked
+            )
             RadioTopButton(
                 text = "CW",
                 height = layout.buttonHeight,

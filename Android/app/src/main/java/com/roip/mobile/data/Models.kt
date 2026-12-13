@@ -616,6 +616,8 @@ data class AppUiState(
     val selectedRoipProviderId: String? = null,
     val radioHardwareAvailable: Boolean = true,
     val gridSquare: String = "",
+    val gridLatitude: Double? = null,
+    val gridLongitude: Double? = null,
     val dmrIdentity: String = "",
     val gridSource: String = "",
     val comjot: ComjotUiState = ComjotUiState(),
@@ -626,4 +628,17 @@ data class AppUiState(
     val isBusy: Boolean = false,
     val errorMessage: String? = null,
     val lastSyncLabel: String? = null
+)
+
+/** State for the APRS page: the operator's station details, what was sent, and what was heard. */
+data class AprsUiState(
+    val callsign: String = "",
+    val ssid: Int = 7,
+    val comment: String = "OpenRadio",
+    val sending: Boolean = false,
+    val sendProgress: Float = 0f,
+    val listening: Boolean = false,
+    val heard: List<String> = emptyList(),
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
 )

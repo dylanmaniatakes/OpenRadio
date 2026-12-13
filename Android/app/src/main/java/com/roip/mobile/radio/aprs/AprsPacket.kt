@@ -97,4 +97,50 @@ object AprsPacket {
         }
         return (minutes * 60).roundToInt()
     }
+
+    /**
+     * Turn a received AX.25 frame (FCS already stripped) into one readable line.
+     *
+     * Returns null when the frame is not a UI frame or carries no printable information field, so the
+     * caller never has to filter noise itself.
+     */
+    fun parseFrame(frame: ByteArray): String? {
+        if (frame.size < 17) {
+            return null
+        }
+        val addresses = ArrayList<Pair<String, Int>>()
+        var offset = 0
+        while (offset + 7 <= frame.size && addresses.size < 10) {
+            val (call, ssid) = Ax25.decodeAddress(frame, offset)
+            addresses.add(call to ssid)
+            val ssidByte = frame[offset + 6].toInt() and 0xFF
+            offset += 7
+            if (ssidByte and 0x01 != 0) {
+                break
+            }
+        }
+        if (addresses.size < 2 || offset + 2 > frame.size) {
+            return null
+        }
+        val control = frame[offset].toInt() and 0xFF
+        if (control != 0x03) {
+            return null
+        }
+        offset += 2 // control + PID
+        if (offset >= frame.size) {
+            return null
+        }
+        val info = String(frame, offset, frame.size - offset, Charsets.ISO_8859_1)
+            .filter { it.code in 0x20..0x7E }
+            .trim()
+        if (info.isEmpty()) {
+            return null
+        }
+        val from = addresses.getOrNull(1)?.let { (call, ssid) -> if (ssid > 0) "$call-$ssid" else call } ?: "?"
+        val via = addresses.drop(2).joinToString(",") { (call, ssid) ->
+            if (ssid > 0) "$call-$ssid*" else "$call*"
+        }
+        val suffix = if (via.isNotEmpty()) " via $via" else ""
+        return "$from$suffix: $info"
+    }
 }
