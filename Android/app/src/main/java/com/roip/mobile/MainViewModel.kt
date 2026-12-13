@@ -300,6 +300,11 @@ class MainViewModel(
             editor.apply()
         }
         startGridRefresh(applicationContext)
+        if (radioHardwareAvailable) {
+            // Programming is automatic now, so the radio must be on the air before the first PTT
+            // rather than waiting for an edit. ROIP modes fall out inside scheduleAutoProgram.
+            scheduleAutoProgram(applicationContext, null)
+        }
     }
 
     /**

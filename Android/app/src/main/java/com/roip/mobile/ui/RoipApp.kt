@@ -897,13 +897,15 @@ private fun RadioPanel(
             modifier = Modifier.weight(1f),
             compactControls = if (layout.compact) {
                 {
-                    PrimaryActionButton(
-                        label = actionLabel,
-                        enabled = actionEnabled,
-                        secondaryLabel = if (!isRoip && !txEnabled) "RX Only" else null,
-                        height = layout.compactSoftKeyHeight,
-                        onClick = onPrimaryAction
-                    )
+                    if (isRoip) {
+                        PrimaryActionButton(
+                            label = actionLabel,
+                            enabled = actionEnabled,
+                            secondaryLabel = null,
+                            height = layout.compactSoftKeyHeight,
+                            onClick = onPrimaryAction
+                        )
+                    }
 
                     RadioQuickControls(
                         state = state,
@@ -922,11 +924,11 @@ private fun RadioPanel(
             onFieldChanged = onFieldChanged
         )
 
-        if (!layout.compact) {
+        if (!layout.compact && isRoip) {
             PrimaryActionButton(
                 label = actionLabel,
                 enabled = actionEnabled,
-                secondaryLabel = if (!isRoip && !txEnabled) "RX Only" else null,
+                secondaryLabel = null,
                 onClick = onPrimaryAction
             )
         }
@@ -1053,6 +1055,7 @@ private fun CompactRfFace(
 ) {
     val profile = state.comjot.profile
     val comjot = state.comjot
+    var frequencyEntryOpen by remember { mutableStateOf(false) }
     val channelName = state.memories.firstOrNull { it.id == state.selectedMemoryId }?.name
         ?: modeTitle(profile.mode, comjot.developerMode)
     val detail = if (profile.mode == ComjotMode.SCANNER) {
@@ -1082,13 +1085,18 @@ private fun CompactRfFace(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val modes = listOf(ComjotMode.FM, ComjotMode.DMR, ComjotMode.ROIP)
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                val modes = buildList {
+                    add(ComjotMode.FM)
+                    add(ComjotMode.DMR)
+                    if (state.radioHardwareAvailable) add(ComjotMode.SCANNER)
+                    add(ComjotMode.ROIP)
+                }
                 modes.forEach { mode ->
                     RadioChip(
                         label = modeTitle(mode, comjot.developerMode).uppercase(),
                         selected = profile.mode == mode,
-                        modifier = Modifier.width(if (mode == ComjotMode.ROIP) 58.dp else 50.dp),
+                        modifier = Modifier.width(if (mode == ComjotMode.SCANNER) 54.dp else 44.dp),
                         onClick = { onFieldChanged(ComjotField.MODE, mode.name) }
                     )
                 }
@@ -1100,22 +1108,93 @@ private fun CompactRfFace(
             )
         }
 
-        RadioHeroFrequency(
-            name = channelName,
-            frequency = profile.rxFrequency,
-            detail = detail,
-            transmitting = comjot.pttActive,
-            readoutSp = if (layout.tiny) 46 else 56
-        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(modifier = Modifier.clickable { frequencyEntryOpen = true }) {
+                    RadioHeroFrequency(
+                        name = channelName,
+                        frequency = profile.rxFrequency,
+                        detail = detail,
+                        transmitting = comjot.pttActive,
+                        readoutSp = if (layout.tiny) 46 else 56
+                    )
+                }
+                RadioSignalBars(
+                    level = when {
+                        comjot.pttActive -> 9
+                        comjot.isProgrammed -> 4
+                        else -> 1
+                    },
+                    active = comjot.pttActive || comjot.isProgrammed
+                )
 
-        RadioSignalBars(
-            level = when {
-                comjot.pttActive -> 9
-                comjot.isProgrammed -> 4
-                else -> 1
-            },
-            active = comjot.pttActive || comjot.isProgrammed
-        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RadioNumericTile(
+                        label = "SQL",
+                        value = profile.squelch,
+                        min = 0,
+                        max = 9,
+                        modifier = Modifier.weight(1f),
+                        onChange = { onFieldChanged(ComjotField.SQUELCH, it.toString()) }
+                    )
+                    RadioNumericTile(
+                        label = "MIC",
+                        value = profile.micGain,
+                        min = 0,
+                        max = 5,
+                        modifier = Modifier.weight(1f),
+                        onChange = { onFieldChanged(ComjotField.MIC_GAIN, it.toString()) }
+                    )
+                    RadioOptionTile(
+                        label = "BW",
+                        selected = profile.bandwidth,
+                        options = ComjotBandwidth.entries,
+                        title = { it.title },
+                        modifier = Modifier.weight(1f),
+                        onSelected = { onFieldChanged(ComjotField.BANDWIDTH, it.name) }
+                    )
+                    RadioOptionTile(
+                        label = "PWR",
+                        selected = profile.rfPower,
+                        options = ComjotRfPower.entries,
+                        title = { it.title },
+                        modifier = Modifier.weight(1f),
+                        onSelected = { onFieldChanged(ComjotField.RF_POWER, it.name) }
+                    )
+                }
+
+                RadioStatusLine(
+                    text = comjot.statusMessage.ifBlank { "Ready" },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (frequencyEntryOpen) {
+            FrequencyEntryDialog(
+                rxFrequency = profile.rxFrequency,
+                txFrequency = profile.txFrequency,
+                simplexLikely = profile.mode == ComjotMode.SCANNER,
+                onDismiss = { frequencyEntryOpen = false },
+                onApply = { rx, tx ->
+                    onFieldChanged(ComjotField.RX_FREQUENCY, rx)
+                    if (tx.isNotBlank()) {
+                        onFieldChanged(ComjotField.TX_FREQUENCY, tx)
+                    }
+                    frequencyEntryOpen = false
+                }
+            )
+        }
 
         if (profile.mode == ComjotMode.DMR) {
             CompactDmrSummary(state = state, provider = provider)
@@ -1125,7 +1204,7 @@ private fun CompactRfFace(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            RadioStepperTile(
+            RadioNumericTile(
                 label = "SQL",
                 value = profile.squelch,
                 min = 0,
@@ -1133,7 +1212,7 @@ private fun CompactRfFace(
                 modifier = Modifier.weight(1f),
                 onChange = { onFieldChanged(ComjotField.SQUELCH, it.toString()) }
             )
-            RadioStepperTile(
+            RadioNumericTile(
                 label = "MIC",
                 value = profile.micGain,
                 min = 0,
@@ -1141,16 +1220,21 @@ private fun CompactRfFace(
                 modifier = Modifier.weight(1f),
                 onChange = { onFieldChanged(ComjotField.MIC_GAIN, it.toString()) }
             )
-            RadioTile(
-                label = "VOL",
-                value = profile.volume.ifBlank { "-" },
-                modifier = Modifier.weight(0.8f)
+            RadioOptionTile(
+                label = "BW",
+                selected = profile.bandwidth,
+                options = ComjotBandwidth.entries,
+                title = { it.title },
+                modifier = Modifier.weight(1f),
+                onSelected = { onFieldChanged(ComjotField.BANDWIDTH, it.name) }
             )
-            RadioTile(
-                label = if (comjot.pttActive) "STATE" else "CTRL",
-                value = if (comjot.pttActive) "TX" else "CJ-1",
-                accent = comjot.pttActive,
-                modifier = Modifier.weight(0.9f)
+            RadioOptionTile(
+                label = "PWR",
+                selected = profile.rfPower,
+                options = ComjotRfPower.entries,
+                title = { it.title },
+                modifier = Modifier.weight(1f),
+                onSelected = { onFieldChanged(ComjotField.RF_POWER, it.name) }
             )
         }
 
@@ -3531,26 +3615,32 @@ private fun MemoryPanel(
         )
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                LabeledInput(
-                    label = "Memory name",
-                    value = memoryName,
-                    onValueChange = { memoryName = it }
-                )
-            }
-            RadioActionButton(
-                label = "SAVE",
-                enabled = true,
-                filled = false,
-                modifier = Modifier.width(86.dp),
-                onClick = {
-                    onSaveMemory(memoryName, selectedType)
-                    memoryName = ""
+            RadioCard(radius = 14, padding = 10, modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(text = "MEMORY BANK", style = RadioLabelStyle, color = RadioLabelColor)
+                        Text(
+                            text = "${state.memories.size} channels",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    RadioChip(
+                        label = "SAVE",
+                        selected = true,
+                        modifier = Modifier.width(78.dp),
+                        onClick = { onSaveMemory("", defaultMemoryType(state.comjot.profile.mode)) }
+                    )
                 }
-            )
+            }
         }
 
         if (sortedMemories.isEmpty()) {
@@ -3670,10 +3760,14 @@ private fun MemoryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onRecall)
+        ) {
             Text(
                 text = memory.name,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -3681,24 +3775,21 @@ private fun MemoryRow(
             Text(
                 text = memory.subtitle(),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = RadioLabelColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        RadioMenuButton(
-            text = "EDIT",
-            modifier = Modifier.width(64.dp),
+        RadioChip(
+            label = "EDIT",
+            selected = false,
+            modifier = Modifier.width(56.dp),
             onClick = onRename
         )
-        RadioMenuButton(
-            text = "CALL",
-            modifier = Modifier.width(62.dp),
-            onClick = onRecall
-        )
-        RadioMenuButton(
-            text = "DEL",
-            modifier = Modifier.width(56.dp),
+        RadioChip(
+            label = "DEL",
+            selected = false,
+            modifier = Modifier.width(50.dp),
             onClick = onDelete
         )
     }
